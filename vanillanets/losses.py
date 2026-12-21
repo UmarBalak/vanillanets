@@ -1,131 +1,87 @@
 import numpy as np
 
-# Common loss class
+from vanillanets._targets import prepare_targets
+
+
 class Loss:
+    """Mean loss between the model output and the ground truth."""
 
-    """
-    Calculate mean loss between actual value and predicted value
-    """
-
-    # Calculate the data and regularization losses given model output and ground truth values
     def calculate(self, output, y):
-        # Calculate sample losses
         sample_losses = self.forward(output, y)
+        return np.mean(sample_losses)
 
-        # Calculate mean loss
-        data_loss = np.mean(sample_losses)
 
-        return data_loss
-    
 class BinaryCrossEntropy(Loss):
 
     def forward(self, y_pred, y_true):
-        """
-        Returns shape (n_samples,) when y_pred and y_true are both shape (n_samples,)
+        """Per-element binary cross-entropy, shape ``(n, k)`` like ``y_pred``."""
+        y_pred, y_true = prepare_targets(y_pred, y_true, "binary")
 
-        """
-
-        # Clip data to prevent division by 0
-        # Clip both sides to not drag mean towards any value
+        # Clip both sides so a 0 or 1 prediction cannot send the log to infinity.
         y_pred_clipped = np.clip(y_pred, 1e-7, 1 - 1e-7)
+        return -(
+            y_true * np.log(y_pred_clipped)
+            + (1 - y_true) * np.log(1 - y_pred_clipped)
+        )
 
-        # Binary cross-entropy formula
-        sample_losses = -(y_true * np.log(y_pred_clipped) + (1 - y_true) * np.log(1 - y_pred_clipped))
-
-        return sample_losses
-    
     def backward(self, dvalues, y_true):
-        # Number of samples
-        samples = len(dvalues)
-        
-        # Number of outputs in every sample
-        outputs = len(dvalues[0])
+        dvalues, y_true = prepare_targets(dvalues, y_true, "binary")
+        samples = dvalues.shape[0]
+        outputs = dvalues.shape[1]
 
-        # Clip data to prevent division by 0
-        # Clip both sides to not drag mean towards any value
-        clipped_dvalues = np.clip(dvalues, 1e-7, 1 - 1e-7)
-
-        # Calculate gradient
-        self.dinputs = -(y_true / clipped_dvalues - (1 - y_true) / (1 - clipped_dvalues)) / outputs
-
-        # Normalize gradient across the batch
+        clipped = np.clip(dvalues, 1e-7, 1 - 1e-7)
+        self.dinputs = -(y_true / clipped - (1 - y_true) / (1 - clipped)) / outputs
         self.dinputs = self.dinputs / samples
-    
-# Cross-entropy loss
+
+
 class CategoricalCrossEntropy(Loss):
 
     def forward(self, y_pred, y_true):
-        """
-        Returns shape (n_samples,) after extracting correct_confidences
+        """Sample losses of shape ``(n,)``.
 
+        Sparse labels read the predicted probability of the true class.
+        Soft labels of shape ``(n, C)`` use ``-sum(y * log(p))`` over classes,
+        which is ``-log(p_true)`` when ``y`` is one-hot.
         """
-        
-        # Number of samples in a batch
-        samples = len(y_pred)
-
-        # Clip data to prevent division by 0
-        # Clip both sides to not drag mean towards any value
+        y_pred, y_true = prepare_targets(y_pred, y_true, "categorical")
         y_pred_clipped = np.clip(y_pred, 1e-7, 1 - 1e-7)
 
-        # Probabilities for target values
-        # Only if categorical labels
-        if len(y_true.shape) == 1:
-            correct_confidences = np.array([y_pred_clipped[i, y_true[i]] for i in range(samples)])
-        
-        # Mask values - only for one-hot encoded labels
-        elif len(y_true.shape) == 2:
-            correct_confidences = np.sum(
-                y_pred_clipped * y_true,
-                axis=1
-            )
+        if y_true.ndim == 1:
+            correct_confidences = y_pred_clipped[np.arange(y_pred.shape[0]), y_true]
+            return -np.log(correct_confidences)
 
-        # Losses
-        negative_log_likelihood = -np.log(correct_confidences)
+        return -np.sum(y_true * np.log(y_pred_clipped), axis=1)
 
-        return negative_log_likelihood
-    
     def backward(self, dvalues, y_true):
-        samples = len(dvalues)
-        labels = len(dvalues[0])
+        dvalues, y_true = prepare_targets(dvalues, y_true, "categorical")
+        samples = dvalues.shape[0]
 
-        if len(y_true.shape) == 1:
-            y_true = np.eye(labels)[y_true]
+        if y_true.ndim == 1:
+            y_true = np.eye(dvalues.shape[1])[y_true]
 
-        # Clip data to prevent division by 0
-        clipped_dvalues = np.clip(dvalues, 1e-7, 1 - 1e-7)
-
-        # Calculate gradient using the clipped values
-        self.dinputs = -y_true / clipped_dvalues
-
-        # Normalize gradient across the batch
+        clipped = np.clip(dvalues, 1e-7, 1 - 1e-7)
+        self.dinputs = -y_true / clipped
         self.dinputs = self.dinputs / samples
-    
-# Cross-entropy loss
+
+
 class SparseCategoricalCrossEntropy(CategoricalCrossEntropy):
     """
     Accepts integer class labels (y_true shape (n,)).
     forward/backward inherited from CategoricalCrossEntropy, which
-    already branches on len(y_true.shape) == 1 for the sparse case.
+    already branches on sparse labels of shape (n,).
     """
     pass
-        
+
 
 class MeanSquaredError(Loss):
 
     def forward(self, y_pred, y_true):
-        # Calculate loss
-        sample_losses = np.mean((y_true - y_pred)**2, axis=-1)
-        return sample_losses
+        y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
+        return np.mean((y_true - y_pred) ** 2, axis=-1)
 
     def backward(self, dvalues, y_true):
-        # Number of samples
-        samples = len(dvalues)
-        
-        # Number of outputs in every sample
-        outputs = len(dvalues[0])
-
-        # Gradient on values
+        dvalues, y_true = prepare_targets(dvalues, y_true, "regression")
+        samples = dvalues.shape[0]
+        outputs = dvalues.shape[1]
         self.dinputs = -2 * (y_true - dvalues) / outputs
-
-        # Normalize gradient across the batch
         self.dinputs = self.dinputs / samples

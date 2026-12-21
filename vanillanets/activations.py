@@ -14,7 +14,10 @@ class Sigmoid:
 
     def forward(self, inputs):
         self.inputs = inputs
-        self.output = 1 / (1 + np.exp(-inputs))
+        # Keep the exponent non-positive in both branches to prevent overflow.
+        pos = inputs >= 0
+        exp_neg = np.exp(np.where(pos, -inputs, inputs))
+        self.output = np.where(pos, 1 / (1 + exp_neg), exp_neg / (1 + exp_neg))
         
     def backward(self, dvalues):
         # Derivative of Sigmoid is: output * (1 - output)
@@ -84,16 +87,5 @@ class Softmax:
         self.output = probabilities
 
     def backward(self, dvalues):
-        # Create uninitialized array to hold the gradients
-        self.dinputs = np.empty_like(dvalues)
-
-        # Enumerate outputs and gradients
-        for index, (single_output, single_dvalues) in enumerate(zip(self.output, dvalues)):
-            # Flatten output array
-            single_output = single_output.reshape(-1, 1)
-            
-            # Calculate Jacobian matrix of the output
-            jacobian_matrix = np.diagflat(single_output) - np.dot(single_output, single_output.T)
-            
-            # Calculate sample-wise gradient and add it to the array of sample gradients
-            self.dinputs[index] = np.dot(jacobian_matrix, single_dvalues)
+        dot = np.sum(dvalues * self.output, axis=1, keepdims=True)
+        self.dinputs = self.output * (dvalues - dot)

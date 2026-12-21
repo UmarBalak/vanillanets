@@ -17,8 +17,12 @@ Run with:
     pytest test_vanillanets.py -v
 """
 
+import warnings
+
 import numpy as np
 import pytest
+
+from vanillanets._targets import prepare_targets
 
 from vanillanets.activations import Linear, Sigmoid, ReLU, LeakyReLU, Tanh, Softmax
 from vanillanets.losses import (
@@ -517,7 +521,7 @@ class TestMetricsBinary:
         p = Precision().calculate(self.predictions, self.y)
         r = Recall().calculate(self.predictions, self.y)
         f1 = F1Score().calculate(self.predictions, self.y)
-        expected = 2 * p * r / (p + r + 1e-7)
+        expected = 2 * p * r / (p + r)
         assert np.isclose(f1, expected)
 
     def test_confusion_matrix_binary(self):
@@ -573,29 +577,36 @@ class TestMetricsMulticlass:
 class TestMetricsRegression:
 
     def test_r2_perfect_fit(self):
-        y_true = np.array([1.0, 2.0, 3.0, 4.0])
+        y_true = np.array([[1.0], [2.0], [3.0], [4.0]])
         y_pred = y_true.copy()
         r2 = R2Score().calculate(y_pred, y_true)
         assert np.isclose(r2, 1.0, atol=1e-5)
 
     def test_r2_worse_than_mean(self):
-        y_true = np.array([1.0, 2.0, 3.0, 4.0])
-        y_pred = np.array([10.0, -5.0, 20.0, -3.0])
+        y_true = np.array([[1.0], [2.0], [3.0], [4.0]])
+        y_pred = np.array([[10.0], [-5.0], [20.0], [-3.0]])
         r2 = R2Score().calculate(y_pred, y_true)
         assert r2 < 0
 
     def test_mae(self):
-        y_true = np.array([1.0, 2.0, 3.0])
-        y_pred = np.array([1.5, 2.5, 2.0])
+        y_true = np.array([[1.0], [2.0], [3.0]])
+        y_pred = np.array([[1.5], [2.5], [2.0]])
         mae = MAE().calculate(y_pred, y_true)
         assert np.isclose(mae, np.mean([0.5, 0.5, 1.0]))
 
     def test_rmse(self):
-        y_true = np.array([1.0, 2.0, 3.0])
-        y_pred = np.array([1.0, 2.0, 5.0])
+        y_true = np.array([[1.0], [2.0], [3.0]])
+        y_pred = np.array([[1.0], [2.0], [5.0]])
         rmse = RMSE().calculate(y_pred, y_true)
         expected = np.sqrt(np.mean([0, 0, 4]))
         assert np.isclose(rmse, expected)
+
+    def test_regression_metrics_accept_1d_y_true(self):
+        y_pred = np.array([[1.0], [2.0], [5.0]])
+        y_true_1d = np.array([1.0, 2.0, 3.0])
+        assert np.isclose(MAE().calculate(y_pred, y_true_1d), 2.0 / 3.0)
+        assert np.isclose(RMSE().calculate(y_pred, y_true_1d), np.sqrt(4.0 / 3.0))
+        assert np.isfinite(R2Score().calculate(y_pred, y_true_1d))
 
 
 class TestLegacyAccuracy:
@@ -758,6 +769,245 @@ class TestModelIntegration:
         model.fit(X, y, epochs=2, print_every=1)
         _, results = model.evaluate(X, y)
         assert 'accuracy' in results
+
+
+# ---------------------------------------------------------------------------
+# PR 0.1 regressions: target validation, metric edge cases, vectorization
+# ---------------------------------------------------------------------------
+
+class TestPrepareTargetsAndLosses:
+
+    def test_categorical_sparse_1d_and_column_squeezed_when_multiclass(self):
+        y_pred = np.array([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1]])
+        _, y_1d = prepare_targets(y_pred, np.array([0, 1]), "categorical")
+        _, y_col = prepare_targets(y_pred, np.array([[0], [1]]), "categorical")
+        assert y_1d.shape == (2,) and y_col.shape == (2,)
+        assert np.array_equal(y_1d, y_col)
+
+        cce = CategoricalCrossEntropy()
+        assert np.allclose(cce.forward(y_pred, np.array([0, 1])),
+                           cce.forward(y_pred, np.array([[0], [1]])))
+
+    def test_categorical_single_column_keeps_2d_soft_target(self):
+        y_pred = np.array([[0.8], [0.6]])
+        y_col = np.array([[1.0], [0.5]])
+        _, prepared = prepare_targets(y_pred, y_col, "categorical")
+        assert prepared.shape == (2, 1)
+
+        cce = CategoricalCrossEntropy()
+        losses = cce.forward(y_pred, y_col)
+        expected = np.array([-1.0 * np.log(0.8), -0.5 * np.log(0.6)])
+        assert np.allclose(losses, expected)
+
+    def test_categorical_soft_targets_forward_and_fused_backward(self):
+        y_pred = np.array([[0.7, 0.2, 0.1], [0.1, 0.6, 0.3]])
+        y_soft = np.array([[0.8, 0.2, 0.0], [0.1, 0.3, 0.6]])
+
+        cce = CategoricalCrossEntropy()
+        losses = cce.forward(y_pred, y_soft)
+        expected_losses = -np.sum(y_soft * np.log(y_pred), axis=1)
+        assert np.allclose(losses, expected_losses)
+
+        # Fused backward must use (dvalues - y_true) / n, not argmax(y_true).
+        combo = Activation_Softmax_Loss_CategoricalCrossentropy()
+        combo.backward(y_pred, y_soft)
+        assert np.allclose(combo.dinputs, (y_pred - y_soft) / 2)
+
+        # Soft targets that match one-hot also give exact -sum(y * log(p))
+        y_onehot = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        assert np.allclose(cce.forward(y_pred, y_onehot),
+                           cce.forward(y_pred, np.array([0, 1])))
+
+    def test_categorical_integral_vs_non_integral_floats(self):
+        y_pred = np.array([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1]])
+        _, labels = prepare_targets(y_pred, np.array([0.0, 2.0]), "categorical")
+        assert labels.dtype == np.int64
+        assert np.array_equal(labels, [0, 2])
+
+        for bad in (np.array([0.5, 1.0]), np.array([[0.0], [1.5]])):
+            with pytest.raises(ValueError):
+                prepare_targets(y_pred, bad, "categorical")
+
+    def test_binary_and_regression_shape_alignment_and_mismatch(self):
+        y_pred_1 = np.array([[0.8], [0.2], [0.4]])
+        _, y_exp = prepare_targets(y_pred_1, np.array([1.0, 0.0, 1.0]), "binary")
+        assert y_exp.shape == (3, 1)
+
+        # Multi-output (n, 2) keeps (n, 2) and rejects mismatched (n,) or (n, 3)
+        y_pred_2 = np.array([[1.0, 2.0], [3.0, 4.0]])
+        _, y_2 = prepare_targets(y_pred_2, np.array([[1.0, 2.0], [3.0, 4.0]]), "regression")
+        assert y_2.shape == (2, 2)
+        with pytest.raises(ValueError):
+            prepare_targets(y_pred_2, np.array([1.0, 2.0]), "regression")
+        with pytest.raises(ValueError):
+            prepare_targets(y_pred_1, np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]), "binary")
+
+    @pytest.mark.parametrize("bad_array", [
+        np.array([[True], [False]]),
+        np.array([[1 + 2j], [3 + 0j]]),
+        np.array([[None], [1.0]], dtype=object),
+        np.array([["0"], ["1"]]),
+    ])
+    def test_rejects_non_real_numeric_dtypes(self, bad_array):
+        good = np.array([[0.5], [0.5]])
+        with pytest.raises(ValueError):
+            prepare_targets(bad_array, good, "binary")
+        with pytest.raises(ValueError):
+            prepare_targets(good, bad_array, "binary")
+
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf, np.nan])
+    def test_rejects_non_finite_values(self, bad_val):
+        good = np.array([[0.5, 0.5], [0.5, 0.5]])
+        bad_pred = np.array([[bad_val, 0.5], [0.5, 0.5]])
+        with pytest.raises(ValueError):
+            prepare_targets(bad_pred, np.array([0, 1]), "categorical")
+        with pytest.raises(ValueError):
+            prepare_targets(good, np.array([[bad_val, 0.0], [0.0, 1.0]]), "categorical")
+
+    @pytest.mark.parametrize("bad_labels", [
+        np.array([-1, 0]),
+        np.array([0, 3]),
+        np.array([0.0, 1e25]),
+    ])
+    def test_rejects_out_of_range_categorical_labels(self, bad_labels):
+        y_pred = np.array([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1]])
+        with pytest.raises(ValueError):
+            prepare_targets(y_pred, bad_labels, "categorical")
+
+    def test_rejects_empty_and_mismatched_samples_and_scalar(self):
+        with pytest.raises(ValueError):
+            prepare_targets(np.empty((0, 2)), np.empty((0,)), "categorical")
+        with pytest.raises(ValueError):
+            prepare_targets(np.empty((2, 0)), np.array([0, 0]), "categorical")
+        with pytest.raises(ValueError):
+            prepare_targets(np.array([[0.5], [0.5]]), np.empty((0, 1)), "binary")
+        with pytest.raises(ValueError):
+            prepare_targets(np.array([[0.5], [0.5]]), np.array([1.0]), "binary")
+        with pytest.raises(ValueError):
+            prepare_targets(np.array([[0.5, 0.5]]), np.array(0), "categorical")
+
+    def test_rejects_1d_predictions_everywhere(self):
+        p_1d = np.array([0.8, 0.2, 0.6])
+        y_1d = np.array([1, 0, 1])
+
+        for loss in (BinaryCrossEntropy(), CategoricalCrossEntropy(), MeanSquaredError()):
+            with pytest.raises(ValueError):
+                loss.forward(p_1d, y_1d)
+            with pytest.raises(ValueError):
+                loss.backward(p_1d, y_1d)
+
+        with pytest.raises(ValueError):
+            Activation_Softmax_Loss_CategoricalCrossentropy().backward(p_1d, y_1d)
+
+        for metric in (
+            MAccuracy(), Precision(), Recall(), F1Score(),
+            ConfusionMatrix(), R2Score(), MAE(), RMSE(),
+        ):
+            with pytest.raises(ValueError):
+                metric.calculate(p_1d, y_1d)
+
+
+class TestActivationsAndVectorization:
+
+    def test_sigmoid_extreme_inputs_no_runtime_warning(self):
+        act = Sigmoid()
+        x = np.array([[-1000.0, 0.0, 1000.0]])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            act.forward(x)
+        assert np.allclose(act.output, [[0.0, 0.5, 1.0]])
+
+    def test_softmax_backward_vector_vs_loop_parity(self):
+        rng = np.random.default_rng(7)
+        for shape in ((1, 4), (16, 5), (32, 10)):
+            x = rng.normal(size=shape)
+            dvalues = rng.normal(size=shape)
+
+            act = Softmax()
+            act.forward(x)
+            act.backward(dvalues)
+
+            # Reference per-sample explicit Jacobian loop
+            expected = np.empty_like(dvalues)
+            for idx, (s, g) in enumerate(zip(act.output, dvalues)):
+                s_col = s.reshape(-1, 1)
+                jac = np.diagflat(s_col) - np.dot(s_col, s_col.T)
+                expected[idx] = np.dot(jac, g)
+
+            assert np.allclose(act.dinputs, expected, atol=1e-12)
+
+    def test_categorical_cross_entropy_sparse_vector_vs_loop_parity(self):
+        rng = np.random.default_rng(11)
+        logits = rng.normal(size=(25, 6))
+        sm = Softmax()
+        sm.forward(logits)
+        y_pred = sm.output
+        y_true = rng.integers(0, 6, size=25)
+
+        cce = CategoricalCrossEntropy()
+        vec_losses = cce.forward(y_pred, y_true)
+
+        clipped = np.clip(y_pred, 1e-7, 1 - 1e-7)
+        loop_losses = np.array([-np.log(clipped[i, y_true[i]]) for i in range(len(y_true))])
+        assert np.allclose(vec_losses, loop_losses, atol=1e-12)
+
+
+class TestMetricsEdgeCases:
+
+    def test_5_wide_softmax_batch_with_only_two_classes_uses_multiclass(self):
+        # 5-class softmax where only classes 0 and 2 appear in the batch.
+        # Predictions: [0, 0, 2, 2], True: [0, 2, 2, 2]
+        # Class 0: TP=1, FP=1, FN=0 -> P=0.5, R=1.0
+        # Class 2: TP=2, FP=0, FN=1 -> P=1.0, R=2/3
+        # Macro Precision = (0.5 + 1.0) / 2 = 0.75, Macro Recall = (1.0 + 2/3) / 2 = 5/6
+        preds = np.array([
+            [0.9, 0.0, 0.1, 0.0, 0.0],
+            [0.8, 0.0, 0.2, 0.0, 0.0],
+            [0.1, 0.0, 0.9, 0.0, 0.0],
+            [0.1, 0.0, 0.9, 0.0, 0.0],
+        ])
+        y = np.array([0, 2, 2, 2])
+        assert np.isclose(Precision().calculate(preds, y), 0.75)
+        assert np.isclose(Recall().calculate(preds, y), 5.0 / 6.0)
+
+    def test_5_wide_softmax_batch_single_class_present(self):
+        preds = np.array([
+            [0.0, 0.0, 0.0, 0.9, 0.1],
+            [0.0, 0.0, 0.0, 0.8, 0.2],
+        ])
+        y = np.array([3, 3])
+        assert np.isclose(Precision().calculate(preds, y), 1.0)
+        assert np.isclose(Recall().calculate(preds, y), 1.0)
+        assert np.isclose(F1Score().calculate(preds, y), 1.0)
+
+    def test_zero_denominator_scores_zero_without_stabilizer(self):
+        # Binary: no positive predictions -> Precision == 0.0; no positive labels -> Recall == 0.0
+        preds_all_neg = np.array([[0.1], [0.2]])
+        y_some_pos = np.array([[1], [0]])
+        assert Precision().calculate(preds_all_neg, y_some_pos) == 0.0
+
+        preds_all_pos = np.array([[0.9], [0.8]])
+        y_all_neg = np.array([[0], [0]])
+        assert Recall().calculate(preds_all_pos, y_all_neg) == 0.0
+
+    def test_f1_all_wrong_is_exact_zero(self):
+        # Binary all wrong
+        preds_bin = np.array([[0.9], [0.1], [0.8]])
+        y_bin = np.array([[0], [1], [0]])
+        assert Precision().calculate(preds_bin, y_bin) == 0.0
+        assert Recall().calculate(preds_bin, y_bin) == 0.0
+        assert F1Score().calculate(preds_bin, y_bin) == 0.0
+
+        # Multiclass all wrong
+        preds_multi = np.array([
+            [0.8, 0.1, 0.1],  # pred 0
+            [0.1, 0.8, 0.1],  # pred 1
+            [0.1, 0.1, 0.8],  # pred 2
+        ])
+        y_multi = np.array([1, 2, 0])
+        assert Precision().calculate(preds_multi, y_multi) == 0.0
+        assert Recall().calculate(preds_multi, y_multi) == 0.0
+        assert F1Score().calculate(preds_multi, y_multi) == 0.0
 
 
 if __name__ == "__main__":

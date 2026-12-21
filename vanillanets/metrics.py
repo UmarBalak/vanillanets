@@ -1,6 +1,9 @@
 import numpy as np
 
 
+from vanillanets._targets import prepare_targets
+
+
 def _to_labels(predictions, y):
     """
     Convert raw model outputs and ground truth into 1D label arrays
@@ -8,20 +11,46 @@ def _to_labels(predictions, y):
 
     - predictions: (n, 1) -> threshold at 0.5 -> (n,)
                     (n, C) -> argmax over classes -> (n,)
-    - y:           (n, 1) -> flatten -> (n,)        [binary, NOT one-hot]
-                    (n, C) -> argmax over classes -> (n,) [one-hot, multiclass]
+    - y:           (n, 1) -> flatten -> (n,)        [binary, or sparse if C > 1]
+                    (n, C) -> argmax over classes -> (n,) [one-hot / soft, multiclass]
                     (n,)   -> unchanged
     """
-    if predictions.shape[1] == 1:
-        predictions = (predictions > 0.5).astype(int).flatten()
-        if len(y.shape) == 2:
-            y = y.flatten()
-    else:
-        predictions = np.argmax(predictions, axis=1)
-        if len(y.shape) == 2:
-            y = np.argmax(y, axis=1)
+    predictions = np.asarray(predictions)
+    if predictions.ndim != 2:
+        raise ValueError(
+            "predictions must have shape (n_samples, n_outputs), "
+            f"got shape {predictions.shape}"
+        )
 
-    return predictions, y.astype(int)
+    kind = "binary" if predictions.shape[1] == 1 else "categorical"
+    predictions, y = prepare_targets(predictions, y, kind)
+
+    if predictions.shape[1] == 1:
+        pred_labels = (predictions > 0.5).astype(int).reshape(-1)
+        true_labels = y.astype(int).reshape(-1)
+    else:
+        pred_labels = np.argmax(predictions, axis=1)
+        true_labels = np.argmax(y, axis=1) if y.ndim == 2 else y.astype(int)
+
+    return pred_labels, true_labels
+
+
+def _classification_score(predictions, y, binary_fn, class_fn):
+    """Compute a binary score or macro-averaged multiclass score."""
+    pred_arr = np.asarray(predictions)
+    pred_labels, y_labels = _to_labels(pred_arr, y)
+
+    if pred_arr.shape[1] == 1:
+        tp, denom = binary_fn(pred_labels, y_labels)
+        return float(tp / denom) if denom > 0 else 0.0
+
+    # Macro-average over the union of true and predicted labels.
+    classes = np.unique(np.concatenate([pred_labels, y_labels]))
+    scores = []
+    for c in classes:
+        tp, denom = class_fn(pred_labels, y_labels, c)
+        scores.append(tp / denom if denom > 0 else 0.0)
+    return float(np.mean(scores))
 
 
 class Accuracy:
@@ -39,21 +68,17 @@ class Precision:
     """
 
     def calculate(self, predictions, y):
-        predictions, y = _to_labels(predictions, y)
-        classes = np.unique(np.concatenate([predictions, y]))
+        def _binary(p, t):
+            tp = np.sum((p == 1) & (t == 1))
+            fp = np.sum((p == 1) & (t == 0))
+            return tp, tp + fp
 
-        if len(classes) <= 2:
-            tp = np.sum((predictions == 1) & (y == 1))
-            fp = np.sum((predictions == 1) & (y == 0))
-            return tp / (tp + fp + 1e-7)
+        def _per_class(p, t, c):
+            tp = np.sum((p == c) & (t == c))
+            fp = np.sum((p == c) & (t != c))
+            return tp, tp + fp
 
-        # macro-average over classes
-        scores = []
-        for c in classes:
-            tp = np.sum((predictions == c) & (y == c))
-            fp = np.sum((predictions == c) & (y != c))
-            scores.append(tp / (tp + fp + 1e-7))
-        return np.mean(scores)
+        return _classification_score(predictions, y, _binary, _per_class)
 
 
 class Recall:
@@ -63,20 +88,17 @@ class Recall:
     """
 
     def calculate(self, predictions, y):
-        predictions, y = _to_labels(predictions, y)
-        classes = np.unique(np.concatenate([predictions, y]))
+        def _binary(p, t):
+            tp = np.sum((p == 1) & (t == 1))
+            fn = np.sum((p == 0) & (t == 1))
+            return tp, tp + fn
 
-        if len(classes) <= 2:
-            tp = np.sum((predictions == 1) & (y == 1))
-            fn = np.sum((predictions == 0) & (y == 1))
-            return tp / (tp + fn + 1e-7)
+        def _per_class(p, t, c):
+            tp = np.sum((p == c) & (t == c))
+            fn = np.sum((p != c) & (t == c))
+            return tp, tp + fn
 
-        scores = []
-        for c in classes:
-            tp = np.sum((predictions == c) & (y == c))
-            fn = np.sum((predictions != c) & (y == c))
-            scores.append(tp / (tp + fn + 1e-7))
-        return np.mean(scores)
+        return _classification_score(predictions, y, _binary, _per_class)
 
 
 class F1Score:
@@ -85,7 +107,9 @@ class F1Score:
     def calculate(self, predictions, y):
         p = Precision().calculate(predictions, y)
         r = Recall().calculate(predictions, y)
-        return 2 * p * r / (p + r + 1e-7)
+        if p + r == 0:
+            return 0.0
+        return 2 * p * r / (p + r)
 
 
 class ConfusionMatrix:
@@ -112,6 +136,7 @@ class R2Score:
     """Coefficient of determination for regression. 1.0 is a perfect fit."""
 
     def calculate(self, y_pred, y_true):
+        y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
         ss_res = np.sum((y_true - y_pred) ** 2)
         ss_tot = np.sum((y_true - np.mean(y_true)) ** 2)
         return 1 - ss_res / (ss_tot + 1e-7)
@@ -121,6 +146,7 @@ class MAE:
     """Mean Absolute Error for regression."""
 
     def calculate(self, y_pred, y_true):
+        y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
         return np.mean(np.abs(y_true - y_pred))
 
 
@@ -128,4 +154,5 @@ class RMSE:
     """Root Mean Squared Error for regression."""
 
     def calculate(self, y_pred, y_true):
+        y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
         return np.sqrt(np.mean((y_true - y_pred) ** 2))
