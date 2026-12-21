@@ -1,6 +1,8 @@
 import numpy as np
 
 class Accuracy:
+    returns_scalar = True
+
     # Calculates accuracy based on predictions and ground truth
     def calculate(self, predictions, y):
         # Handle binary classification (single output)

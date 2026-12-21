@@ -6,8 +6,8 @@ Covers every class:
 - losses.py        : BinaryCrossEntropy, CategoricalCrossEntropy,
                       SparseCategoricalCrossEntropy, MeanSquaredError
 - layers.py        : DenseLayer (init modes, forward, backward)
-- optimizers.py    : Optimizer_SGD, Optimizer_Adam
-- activation_loss.py: Activation_Softmax_Loss_CategoricalCrossentropy
+- optimizers.py    : SGD, Adam, Optimizer_SGD, Optimizer_Adam
+- _fused.py        : _FusedSoftmaxCrossEntropy
 - metrics.py       : Accuracy, Precision, Recall, F1Score, ConfusionMatrix,
                       R2Score, MAE, RMSE
 - accuracy.py      : Accuracy (legacy)
@@ -22,6 +22,8 @@ import warnings
 import numpy as np
 import pytest
 
+import vanillanets
+from vanillanets._fused import _FusedSoftmaxCrossEntropy
 from vanillanets._targets import prepare_targets
 
 from vanillanets.activations import Linear, Sigmoid, ReLU, LeakyReLU, Tanh, Softmax
@@ -32,8 +34,7 @@ from vanillanets.losses import (
     MeanSquaredError,
 )
 from vanillanets.layers import DenseLayer
-from vanillanets.optimizers import Optimizer_SGD, Optimizer_Adam
-from vanillanets.softmax_loss import Activation_Softmax_Loss_CategoricalCrossentropy
+from vanillanets.optimizers import SGD, Adam, Optimizer_SGD, Optimizer_Adam
 from vanillanets.metrics import (
     Accuracy as MAccuracy,
     Precision,
@@ -379,26 +380,13 @@ class TestDenseLayer:
 
 class TestSoftmaxCCEFusion:
 
-    def test_forward_matches_separate(self):
-        combo = Activation_Softmax_Loss_CategoricalCrossentropy()
-        inputs = np.array([[1.0, 2.0, 0.5], [0.5, 0.2, 3.0]])
-        y_true = np.array([1, 2])
-
-        combo_loss = combo.forward(inputs, y_true)
-
-        softmax = Softmax()
-        softmax.forward(inputs)
-        cce = CategoricalCrossEntropy()
-        separate_loss = cce.calculate(softmax.output, y_true)
-
-        assert np.isclose(combo_loss, separate_loss)
-
     def test_backward_onehot_vs_sparse(self):
-        combo = Activation_Softmax_Loss_CategoricalCrossentropy()
+        softmax = Softmax()
         inputs = np.array([[1.0, 2.0, 0.5], [0.5, 0.2, 3.0]])
-        combo.forward(inputs, np.array([1, 2]))
-        dvalues = combo.output
+        softmax.forward(inputs)
+        dvalues = softmax.output
 
+        combo = _FusedSoftmaxCrossEntropy()
         combo.backward(dvalues, np.array([1, 2]))
         d_sparse = combo.dinputs.copy()
 
@@ -411,16 +399,44 @@ class TestSoftmaxCCEFusion:
         """
         For softmax+CCE, dinputs = (softmax_output - one_hot_true) / n_samples.
         """
-        combo = Activation_Softmax_Loss_CategoricalCrossentropy()
+        softmax = Softmax()
         inputs = np.array([[1.0, 2.0, 0.5]])
-        combo.forward(inputs, np.array([1]))
-        dvalues = combo.output
+        softmax.forward(inputs)
+        dvalues = softmax.output
+
+        combo = _FusedSoftmaxCrossEntropy()
         combo.backward(dvalues, np.array([1]))
 
-        expected = combo.output.copy()
+        expected = softmax.output.copy()
         expected[0, 1] -= 1
         expected /= 1
         assert np.allclose(combo.dinputs, expected)
+
+    def test_fused_vs_unfused_gradient_parity(self):
+        rng = np.random.default_rng(123)
+        X = rng.normal(size=(12, 4))
+        y = rng.integers(0, 3, size=12)
+
+        dense_fused = DenseLayer(4, 3, seed=7)
+        sm_fused = Softmax()
+        dense_fused.forward(X)
+        sm_fused.forward(dense_fused.output)
+        fused = _FusedSoftmaxCrossEntropy()
+        fused.backward(sm_fused.output, y)
+        dense_fused.backward(fused.dinputs)
+
+        dense_unfused = DenseLayer(4, 3, seed=7)
+        sm_unfused = Softmax()
+        cce = CategoricalCrossEntropy()
+        dense_unfused.forward(X)
+        sm_unfused.forward(dense_unfused.output)
+        cce.backward(sm_unfused.output, y)
+        sm_unfused.backward(cce.dinputs)
+        dense_unfused.backward(sm_unfused.dinputs)
+
+        assert np.allclose(fused.dinputs, sm_unfused.dinputs, atol=1e-12)
+        assert np.allclose(dense_fused.dweights, dense_unfused.dweights, atol=1e-12)
+        assert np.allclose(dense_fused.dbiases, dense_unfused.dbiases, atol=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -435,24 +451,31 @@ class TestOptimizers:
         layer.dbiases = np.ones_like(layer.biases)
         return layer
 
+    def test_sgd_default_lr_is_0_01(self):
+        opt = SGD()
+        assert opt.learning_rate == 0.01
+        assert opt.current_learning_rate == 0.01
+
     def test_sgd_vanilla_update_direction(self):
         layer = self._make_layer()
         w_before = layer.weights.copy()
-        opt = Optimizer_SGD(learning_rate=0.1, momentum=0.0)
+        opt = SGD(learning_rate=0.1, momentum=0.0)
         opt.update_params(layer)
-        # weights should decrease since dweights are all positive
         assert np.all(layer.weights < w_before)
         assert np.allclose(layer.weights, w_before - 0.1 * 1.0)
 
-    def test_sgd_with_momentum_creates_momentum_arrays(self):
+    def test_sgd_with_momentum_stores_velocity_in_optimizer_state(self):
         layer = self._make_layer()
-        opt = Optimizer_SGD(learning_rate=0.1, momentum=0.9)
+        opt = SGD(learning_rate=0.1, momentum=0.9)
         opt.update_params(layer)
-        assert hasattr(layer, 'weight_momentums')
-        assert hasattr(layer, 'bias_momentums')
+        assert layer in opt.state
+        assert "weight_velocity" in opt.state[layer]
+        assert "bias_velocity" in opt.state[layer]
+        assert not hasattr(layer, "weight_momentums")
+        assert not hasattr(layer, "bias_momentums")
 
     def test_sgd_decay_reduces_lr(self):
-        opt = Optimizer_SGD(learning_rate=1.0, decay=0.1)
+        opt = SGD(learning_rate=1.0, decay=0.1)
         opt.pre_update_lr()  # iteration 0 -> no change
         lr0 = opt.current_learning_rate
         opt.iterations = 5
@@ -461,35 +484,51 @@ class TestOptimizers:
         assert lr5 < lr0
 
     def test_sgd_post_update_increments_iterations(self):
-        opt = Optimizer_SGD()
+        opt = SGD()
         assert opt.iterations == 0
         opt.post_update_params()
         assert opt.iterations == 1
 
-    def test_adam_update_changes_weights(self):
+    def test_adam_update_stores_moments_in_optimizer_state(self):
         layer = self._make_layer()
         w_before = layer.weights.copy()
-        opt = Optimizer_Adam(learning_rate=0.01)
+        opt = Adam(learning_rate=0.01)
         opt.update_params(layer)
         assert not np.allclose(layer.weights, w_before)
-        # adam should create cache/momentum arrays
-        assert hasattr(layer, 'weight_cache')
-        assert hasattr(layer, 'weight_momentums')
+        assert layer in opt.state
+        assert set(opt.state[layer].keys()) == {
+            "weight_first_moment",
+            "bias_first_moment",
+            "weight_second_moment",
+            "bias_second_moment",
+        }
+        assert not hasattr(layer, "weight_cache")
+        assert not hasattr(layer, "weight_momentums")
+        assert not hasattr(layer, "bias_cache")
+        assert not hasattr(layer, "bias_momentums")
 
     def test_adam_decay_reduces_lr(self):
-        opt = Optimizer_Adam(learning_rate=1.0, decay=0.1)
+        opt = Adam(learning_rate=1.0, decay=0.1)
         opt.iterations = 5
         opt.pre_update_lr()
         assert opt.current_learning_rate < 1.0
 
     def test_adam_bias_correction_first_step(self):
         layer = self._make_layer()
-        opt = Optimizer_Adam(learning_rate=0.01, beta_1=0.9, beta_2=0.999)
+        opt = Adam(learning_rate=0.01, beta_1=0.9, beta_2=0.999)
         opt.update_params(layer)
         # after one step, weights should move by approx -lr (bias-corrected ratio ~ 1)
         # for constant gradient of 1, m_hat ~ 1, v_hat ~ 1 -> update ~ -lr
         delta = layer.weights - DenseLayer(3, 2, seed=1).weights
         assert np.allclose(delta, -0.01, atol=1e-3)
+
+    def test_deprecated_optimizer_aliases_warn(self):
+        with pytest.warns(DeprecationWarning, match="Optimizer_SGD"):
+            opt_sgd = Optimizer_SGD()
+        assert isinstance(opt_sgd, SGD)
+        with pytest.warns(DeprecationWarning, match="Optimizer_Adam"):
+            opt_adam = Optimizer_Adam()
+        assert isinstance(opt_adam, Adam)
 
 
 # ---------------------------------------------------------------------------
@@ -650,10 +689,9 @@ class TestModelIntegration:
 
         model.set(
             loss=BinaryCrossEntropy(),
-            optimizer=Optimizer_Adam(learning_rate=0.05),
+            optimizer=Adam(learning_rate=0.05),
             metrics=[MAccuracy(), Precision(), Recall(), F1Score()],
         )
-        model.finalize()
 
         loss_before, _ = model.evaluate(X, y)
         model.fit(X, y, epochs=50, print_every=1000)
@@ -675,14 +713,12 @@ class TestModelIntegration:
 
         model.set(
             loss=CategoricalCrossEntropy(),
-            optimizer=Optimizer_Adam(learning_rate=0.05),
+            optimizer=Adam(learning_rate=0.05),
             metrics=[MAccuracy()],
         )
-        model.finalize()
 
         # confirm the fused softmax+CCE shortcut is active
-        assert isinstance(model.softmax_classifier_output,
-                          Activation_Softmax_Loss_CategoricalCrossentropy)
+        assert isinstance(model.softmax_classifier_output, _FusedSoftmaxCrossEntropy)
 
         loss_before, _ = model.evaluate(X, y)
         model.fit(X, y, epochs=50, print_every=1000)
@@ -702,10 +738,9 @@ class TestModelIntegration:
 
         model.set(
             loss=MeanSquaredError(),
-            optimizer=Optimizer_Adam(learning_rate=0.05),
+            optimizer=Adam(learning_rate=0.05),
             metrics=[R2Score(), MAE(), RMSE()],
         )
-        model.finalize()
 
         loss_before, _ = model.evaluate(X, y)
         model.fit(X, y, epochs=100, print_every=1000)
@@ -724,9 +759,8 @@ class TestModelIntegration:
         model.add(ReLU())
         model.add(DenseLayer(5, 1, seed=2))
         model.add(Sigmoid())
-        model.set(loss=BinaryCrossEntropy(), optimizer=Optimizer_Adam(),
+        model.set(loss=BinaryCrossEntropy(), optimizer=Adam(),
                   metrics=[MAccuracy()])
-        model.finalize()
 
         preds1 = model.predict(X)
         preds2 = model.predict(X)
@@ -745,9 +779,8 @@ class TestModelIntegration:
         model.add(ReLU())
         model.add(DenseLayer(5, 1, seed=2))
         model.add(Sigmoid())
-        model.set(loss=BinaryCrossEntropy(), optimizer=Optimizer_Adam(),
+        model.set(loss=BinaryCrossEntropy(), optimizer=Adam(),
                   metrics=[MAccuracy()])
-        model.finalize()
 
         # should not raise
         model.fit(X, y, epochs=5, print_every=1, validation_data=(X_val, y_val))
@@ -762,9 +795,9 @@ class TestModelIntegration:
         model.add(ReLU())
         model.add(DenseLayer(4, 1, seed=2))
         model.add(Sigmoid())
-        model.set(loss=BinaryCrossEntropy(), optimizer=Optimizer_Adam(),
-                  accuracy=LegacyAccuracy())
-        model.finalize()
+        with pytest.warns(DeprecationWarning, match="accuracy="):
+            model.set(loss=BinaryCrossEntropy(), optimizer=Adam(),
+                      accuracy=LegacyAccuracy())
 
         model.fit(X, y, epochs=2, print_every=1)
         _, results = model.evaluate(X, y)
@@ -809,7 +842,7 @@ class TestPrepareTargetsAndLosses:
         assert np.allclose(losses, expected_losses)
 
         # Fused backward must use (dvalues - y_true) / n, not argmax(y_true).
-        combo = Activation_Softmax_Loss_CategoricalCrossentropy()
+        combo = _FusedSoftmaxCrossEntropy()
         combo.backward(y_pred, y_soft)
         assert np.allclose(combo.dinputs, (y_pred - y_soft) / 2)
 
@@ -897,7 +930,7 @@ class TestPrepareTargetsAndLosses:
                 loss.backward(p_1d, y_1d)
 
         with pytest.raises(ValueError):
-            Activation_Softmax_Loss_CategoricalCrossentropy().backward(p_1d, y_1d)
+            _FusedSoftmaxCrossEntropy().backward(p_1d, y_1d)
 
         for metric in (
             MAccuracy(), Precision(), Recall(), F1Score(),
@@ -1008,6 +1041,179 @@ class TestMetricsEdgeCases:
         assert Precision().calculate(preds_multi, y_multi) == 0.0
         assert Recall().calculate(preds_multi, y_multi) == 0.0
         assert F1Score().calculate(preds_multi, y_multi) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# PR 0.2 regressions: optimizer state, _fused, Model lifecycle & metrics
+# ---------------------------------------------------------------------------
+
+class TestPR02LifecycleAndState:
+
+    def test_init_defaults_and_fused_not_exported(self):
+        model = Model()
+        assert model.loss is None
+        assert model.optimizer is None
+
+        layer = DenseLayer(3, 2, seed=1)
+        assert layer.inputs is None
+        assert layer.dweights is None
+        assert layer.dbiases is None
+
+        assert not hasattr(vanillanets, "_FusedSoftmaxCrossEntropy")
+        assert "_FusedSoftmaxCrossEntropy" not in vanillanets.__all__
+        assert not hasattr(_FusedSoftmaxCrossEntropy, "forward")
+
+    def test_empty_model_and_pre_set_finalize_are_safe(self):
+        empty = Model()
+        empty.finalize()
+        assert empty.softmax_classifier_output is None
+
+        no_loss = Model()
+        no_loss.add(DenseLayer(3, 3, seed=1))
+        no_loss.add(Softmax())
+        no_loss.finalize()
+        assert no_loss.softmax_classifier_output is None
+
+    def test_switch_cce_to_mse_clears_stale_fused_head(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(10, 3))
+        y_cat = rng.integers(0, 3, size=10)
+        y_reg = rng.normal(size=(10, 3))
+
+        model = Model()
+        model.add(DenseLayer(3, 3, seed=1))
+        model.add(Softmax())
+        model.set(loss=CategoricalCrossEntropy(), optimizer=Adam())
+        assert isinstance(model.softmax_classifier_output, _FusedSoftmaxCrossEntropy)
+
+        model.set(loss=MeanSquaredError(), optimizer=Adam())
+        assert model.softmax_classifier_output is None
+        model.fit(X, y_reg, epochs=2, print_every=10)
+        # Switch back to CCE -> fused head restored
+        model.set(loss=CategoricalCrossEntropy(), optimizer=Adam())
+        assert isinstance(model.softmax_classifier_output, _FusedSoftmaxCrossEntropy)
+        model.fit(X, y_cat, epochs=2, print_every=10)
+
+    def test_swap_adam_to_sgd_and_new_adam_on_same_layers(self):
+        layer = DenseLayer(3, 2, seed=1)
+        layer.dweights = np.ones_like(layer.weights)
+        layer.dbiases = np.ones_like(layer.biases)
+
+        adam1 = Adam(learning_rate=0.01)
+        adam1.update_params(layer)
+        adam1.post_update_params()
+        assert layer in adam1.state
+
+        # Swapping to SGD with momentum uses its own WeakKeyDictionary state.
+        sgd = SGD(learning_rate=0.01, momentum=0.9)
+        assert len(sgd.state) == 0
+        sgd.update_params(layer)
+        assert set(sgd.state[layer].keys()) == {"weight_velocity", "bias_velocity"}
+        assert not hasattr(layer, "weight_momentums")
+        assert not hasattr(layer, "weight_cache")
+
+        # A fresh Adam on already-trained layers starts with zero moments.
+        adam2 = Adam(learning_rate=0.01)
+        assert len(adam2.state) == 0
+        w_before = layer.weights.copy()
+        adam2.update_params(layer)
+        # First step with dweights=1 starts moments at zero, so update ~ -lr.
+        assert np.allclose(layer.weights - w_before, -0.01, atol=1e-3)
+        assert np.allclose(adam2.state[layer]["weight_first_moment"], 0.1)
+
+    def test_reset_optimizer_flag_on_model_set(self):
+        X = np.ones((4, 2))
+        y = np.array([[1.0], [0.0], [1.0], [0.0]])
+
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        opt = Adam(learning_rate=0.01, decay=0.1)
+        model.set(loss=BinaryCrossEntropy(), optimizer=opt)
+        model.fit(X, y, epochs=3, print_every=10)
+        assert opt.iterations == 3
+        assert len(opt.state) == 1
+
+        # Default reset_optimizer=False keeps optimizer state and iterations.
+        model.set(loss=BinaryCrossEntropy(), optimizer=opt)
+        assert opt.iterations == 3
+        assert len(opt.state) == 1
+
+        # reset_optimizer=True clears state and resets iterations/lr.
+        model.set(loss=BinaryCrossEntropy(), optimizer=opt, reset_optimizer=True)
+        assert opt.iterations == 0
+        assert opt.current_learning_rate == opt.learning_rate
+        assert len(opt.state) == 0
+
+    def test_returns_scalar_flags_and_rejection(self):
+        assert ConfusionMatrix.returns_scalar is False
+        for cls in (MAccuracy, Precision, Recall, F1Score, R2Score, MAE, RMSE):
+            assert cls.returns_scalar is True
+
+        model = Model()
+        model.add(DenseLayer(2, 2, seed=1))
+        model.add(Softmax())
+
+        with pytest.raises(ValueError, match=r"evaluate\(\)|\.calculate\(\)"):
+            model.set(
+                loss=CategoricalCrossEntropy(),
+                optimizer=Adam(),
+                metrics=[ConfusionMatrix()],
+            )
+
+        # Rejection uses returns_scalar, not isinstance(ConfusionMatrix).
+        class CustomMatrixMetric:
+            returns_scalar = False
+
+            def calculate(self, predictions, y):
+                return np.zeros((2, 2))
+
+        with pytest.raises(ValueError, match="returns_scalar=False"):
+            model.set(
+                loss=CategoricalCrossEntropy(),
+                optimizer=Adam(),
+                metrics={"custom": CustomMatrixMetric()},
+            )
+
+    def test_accuracy_kwarg_collisions_and_coexistence(self):
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        initial_loss = BinaryCrossEntropy()
+        initial_opt = Adam()
+        model.set(loss=initial_loss, optimizer=initial_opt, metrics=[Precision()])
+
+        # Collision with dict key 'accuracy' or list Accuracy() must not mutate model.
+        for bad_metrics in ({"accuracy": MAccuracy()}, [MAccuracy()]):
+            with pytest.raises(ValueError):
+                model.set(
+                    loss=MeanSquaredError(),
+                    optimizer=SGD(),
+                    accuracy=LegacyAccuracy(),
+                    metrics=bad_metrics,
+                )
+            assert model.loss is initial_loss
+            assert model.optimizer is initial_opt
+            assert list(model.metrics.keys()) == ["precision"]
+
+        # Duplicate derived names in list are rejected without mutating model.
+        with pytest.raises(ValueError):
+            model.set(
+                loss=MeanSquaredError(),
+                optimizer=SGD(),
+                metrics=[MAccuracy(), LegacyAccuracy()],
+            )
+        assert model.loss is initial_loss
+
+        # Coexistence with differently named metrics is allowed (with warning).
+        with pytest.warns(DeprecationWarning, match="accuracy="):
+            model.set(
+                loss=BinaryCrossEntropy(),
+                optimizer=Adam(),
+                accuracy=LegacyAccuracy(),
+                metrics={"f1": F1Score()},
+            )
+        assert set(model.metrics.keys()) == {"accuracy", "f1"}
 
 
 if __name__ == "__main__":

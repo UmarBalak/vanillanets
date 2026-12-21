@@ -1,7 +1,10 @@
+import warnings
+
 import numpy as np
+
+from vanillanets._fused import _FusedSoftmaxCrossEntropy
 from vanillanets.activations import Softmax
 from vanillanets.losses import CategoricalCrossEntropy
-from vanillanets.softmax_loss import Activation_Softmax_Loss_CategoricalCrossentropy
 
 
 class Model:
@@ -9,6 +12,8 @@ class Model:
     def __init__(self):
         # Create a list of network objects
         self.layers = []
+        self.loss = None
+        self.optimizer = None
         # Catch-all object for the fast Softmax+CrossEntropy backward pass
         self.softmax_classifier_output = None
         self.metrics = {}
@@ -17,44 +22,84 @@ class Model:
     def add(self, layer):
         self.layers.append(layer)
 
+    @staticmethod
+    def _validate_scalar_metric(name, metric):
+        if not getattr(metric, "returns_scalar", True):
+            raise ValueError(
+                f"Metric {name!r} does not return a scalar (returns_scalar=False) "
+                "and cannot be used in Model.set(); run it with direct "
+                ".calculate() or after evaluate()."
+            )
+
     # Set loss, optimizer and metrics
-    def set(self, *, loss, optimizer, accuracy=None, metrics=None):
+    def set(self, *, loss, optimizer, accuracy=None, metrics=None, reset_optimizer=False):
         """
         loss: a loss instance (CategoricalCrossEntropy, BinaryCrossEntropy, MeanSquaredError)
         optimizer: an optimizer instance
-        accuracy: (legacy) single metric object with a .calculate(predictions, y) method.
-                  Kept for backward compatibility - automatically folded into `metrics`.
+        accuracy: (deprecated) single metric object with a .calculate(predictions, y) method.
+                  Automatically folded into `metrics` under 'accuracy' when that name is free.
         metrics: dict of {name: metric_object} or list of metric objects.
-                 Each metric object must implement .calculate(predictions, y).
+                 Each metric object must implement .calculate(predictions, y) and return a scalar.
                  Examples: Accuracy(), Precision(), Recall(), F1Score(),
                            R2Score(), MAE(), RMSE()
+        reset_optimizer: when True, call optimizer.reset() to clear its state.
         """
-        self.loss = loss
-        self.optimizer = optimizer
+        new_metrics = {}
 
-        self.metrics = {}
-
-        # Backward-compatible single 'accuracy' metric
-        if accuracy is not None:
-            self.metrics['accuracy'] = accuracy
-
-        # New flexible metrics interface
         if metrics is not None:
             if isinstance(metrics, dict):
-                self.metrics.update(metrics)
+                for name, metric in metrics.items():
+                    self._validate_scalar_metric(name, metric)
+                    new_metrics[name] = metric
             else:
-                # list/tuple of metric objects -> derive names from class names
-                for m in metrics:
-                    name = type(m).__name__.lower()
-                    self.metrics[name] = m
+                for metric in metrics:
+                    name = type(metric).__name__.lower()
+                    if name in new_metrics:
+                        raise ValueError(
+                            f"Duplicate metric name {name!r} in metrics list; "
+                            "pass a dict with distinct names instead."
+                        )
+                    self._validate_scalar_metric(name, metric)
+                    new_metrics[name] = metric
+
+        if accuracy is not None:
+            if "accuracy" in new_metrics:
+                raise ValueError(
+                    "Cannot pass both 'accuracy' and a metric named 'accuracy' in "
+                    "'metrics'; use 'metrics' alone."
+                )
+            self._validate_scalar_metric("accuracy", accuracy)
+            warnings.warn(
+                "Model.set(accuracy=...) is deprecated and will be removed in v1.2.0; "
+                "pass metrics={'accuracy': ...} or metrics=[Accuracy()] instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            new_metrics["accuracy"] = accuracy
+
+        self.loss = loss
+        self.optimizer = optimizer
+        self.metrics = new_metrics
+
+        if reset_optimizer and self.optimizer is not None:
+            self.optimizer.reset()
+
+        self.finalize()
 
     # Finalize the model setup
     def finalize(self):
         # If the last layer is Softmax and the loss is Categorical Cross-Entropy,
-        # we create the combined object for a much faster backward pass
-        if self.loss is not None and isinstance(self.layers[-1], Softmax) and \
-           isinstance(self.loss, CategoricalCrossEntropy):
-            self.softmax_classifier_output = Activation_Softmax_Loss_CategoricalCrossentropy()
+        # we create the combined object for a much faster backward pass.
+        if not self.layers or self.loss is None:
+            self.softmax_classifier_output = None
+            return
+
+        if isinstance(self.layers[-1], Softmax) and isinstance(
+            self.loss, CategoricalCrossEntropy
+        ):
+            self.softmax_classifier_output = _FusedSoftmaxCrossEntropy()
+        else:
+            self.softmax_classifier_output = None
 
     # Run a forward pass through all layers and return final output
     def predict(self, X):

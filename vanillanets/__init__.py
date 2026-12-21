@@ -63,7 +63,7 @@ from .losses import (
 )
 
 # Optimizers
-from .optimizers import Optimizer_SGD, Optimizer_Adam
+from .optimizers import SGD, Adam, Optimizer_SGD, Optimizer_Adam
 
 # Metrics
 from .metrics import (
@@ -97,6 +97,8 @@ __all__ = [
     "SparseCategoricalCrossEntropy",
     "MeanSquaredError",
     # Optimizers
+    "SGD",
+    "Adam",
     "Optimizer_SGD",
     "Optimizer_Adam",
     # Metrics

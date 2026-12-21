@@ -56,6 +56,8 @@ def _classification_score(predictions, y, binary_fn, class_fn):
 class Accuracy:
     """Fraction of correct predictions. Works for binary and multiclass."""
 
+    returns_scalar = True
+
     def calculate(self, predictions, y):
         predictions, y = _to_labels(predictions, y)
         return np.mean(predictions == y)
@@ -66,6 +68,8 @@ class Precision:
     Binary precision: TP / (TP + FP).
     For multiclass, computes macro-averaged precision (mean over classes).
     """
+
+    returns_scalar = True
 
     def calculate(self, predictions, y):
         def _binary(p, t):
@@ -87,6 +91,8 @@ class Recall:
     For multiclass, computes macro-averaged recall (mean over classes).
     """
 
+    returns_scalar = True
+
     def calculate(self, predictions, y):
         def _binary(p, t):
             tp = np.sum((p == 1) & (t == 1))
@@ -103,6 +109,8 @@ class Recall:
 
 class F1Score:
     """Harmonic mean of precision and recall."""
+
+    returns_scalar = True
 
     def calculate(self, predictions, y):
         p = Precision().calculate(predictions, y)
@@ -122,6 +130,8 @@ class ConfusionMatrix:
     classes absent from a given batch.
     """
 
+    returns_scalar = False
+
     def calculate(self, predictions, y, num_classes=None):
         predictions, y = _to_labels(predictions, y)
         n = num_classes if num_classes is not None else int(max(predictions.max(), y.max())) + 1
@@ -135,6 +145,8 @@ class ConfusionMatrix:
 class R2Score:
     """Coefficient of determination for regression. 1.0 is a perfect fit."""
 
+    returns_scalar = True
+
     def calculate(self, y_pred, y_true):
         y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
         ss_res = np.sum((y_true - y_pred) ** 2)
@@ -145,6 +157,8 @@ class R2Score:
 class MAE:
     """Mean Absolute Error for regression."""
 
+    returns_scalar = True
+
     def calculate(self, y_pred, y_true):
         y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
         return np.mean(np.abs(y_true - y_pred))
@@ -152,6 +166,8 @@ class MAE:
 
 class RMSE:
     """Root Mean Squared Error for regression."""
+
+    returns_scalar = True
 
     def calculate(self, y_pred, y_true):
         y_pred, y_true = prepare_targets(y_pred, y_true, "regression")

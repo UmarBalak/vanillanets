@@ -59,7 +59,10 @@ class DenseLayer:
         else:
             raise ValueError("bias_init must be 'zeros' or a numeric constant")
 
+        self.inputs = None
         self.output = None
+        self.dweights = None
+        self.dbiases = None
 
     def forward(self, inputs):
         # Remember inputs for backward pass
