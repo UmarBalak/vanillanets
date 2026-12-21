@@ -57,6 +57,13 @@ from .callbacks import (
 )
 from .monitors import HealthCheck, LayerStats, TrainingRecorder
 from .testing import check_gradients
+from .views import (
+    ConsoleMonitor,
+    Dashboard,
+    plot_decision_boundary,
+    plot_history,
+    plot_weights,
+)
 
 # Activation functions
 from .activations import (
@@ -104,6 +111,11 @@ __all__ = [
     "LayerStats",
     "HealthCheck",
     "check_gradients",
+    "ConsoleMonitor",
+    "Dashboard",
+    "plot_history",
+    "plot_weights",
+    "plot_decision_boundary",
     # Activations
     "Linear",
     "ReLU",

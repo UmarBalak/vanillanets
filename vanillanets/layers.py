@@ -1,38 +1,19 @@
-import warnings
-
 import numpy as np
 
 
 class DenseLayer:
-    def __init__(self, n_inputs, n_neurons, *, init=None, activation=None,
+    def __init__(self, n_inputs, n_neurons, *, init=None,
                  distribution='normal', bias_init='zeros', seed=None):
         """
         n_inputs: fan-in
         n_neurons: fan-out
-        init: 'he' | 'xavier' | None (defaults to 'xavier' when activation is also None)
-        activation: deprecated; removed in v1.3.0. Cannot be combined with init.
-                    Maps 'relu' / 'leaky_relu' to 'he', otherwise 'xavier'.
+        init: 'he' | 'xavier' | None (None selects 'xavier')
         distribution: 'normal' or 'uniform'
         bias_init: 'zeros' or float (small constant)
         seed: optional int for reproducible weight initialization
         """
-        if init is not None and activation is not None:
-            raise ValueError(
-                "Cannot pass both 'init' and 'activation'; "
-                "pass init='he' or init='xavier'."
-            )
-
         if init is None:
-            if activation is None:
-                init = 'xavier'
-            else:
-                warnings.warn(
-                    "DenseLayer(activation=...) is deprecated and will be removed "
-                    "in v1.3.0; pass init='he' or init='xavier' instead.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                init = 'he' if activation in ('relu', 'leaky_relu') else 'xavier'
+            init = 'xavier'
 
         if seed is not None:
             rng = np.random.default_rng(seed)

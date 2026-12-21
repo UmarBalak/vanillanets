@@ -17,7 +17,9 @@ Run with:
 """
 
 import inspect
+import io
 import json
+from urllib.request import urlopen
 import warnings
 
 import numpy as np
@@ -38,6 +40,7 @@ from vanillanets.layers import DenseLayer
 from vanillanets.monitors import HealthCheck, LayerStats, TrainingRecorder
 from vanillanets.optimizers import SGD, Adam
 from vanillanets.testing import check_gradients
+from vanillanets.views import ConsoleMonitor, Dashboard
 from vanillanets.metrics import (
     Accuracy as MAccuracy,
     Precision,
@@ -327,23 +330,21 @@ class TestDenseLayer:
         expected = np.sqrt(2.0 / (100 + 100))
         assert 0.5 * expected < std < 2 * expected
 
-    def test_he_init_auto_for_relu(self):
-        with pytest.warns(DeprecationWarning, match="activation="):
-            layer = DenseLayer(100, 100, activation='relu', seed=1)
+    def test_explicit_he_init(self):
+        layer = DenseLayer(100, 100, init='he', seed=1)
         std = np.std(layer.weights)
         expected = np.sqrt(2.0 / 100)
         assert 0.5 * expected < std < 2 * expected
 
-    def test_xavier_init_auto_for_non_relu(self):
-        with pytest.warns(DeprecationWarning, match="activation="):
-            layer = DenseLayer(100, 100, activation='tanh', seed=1)
+    def test_explicit_xavier_init(self):
+        layer = DenseLayer(100, 100, init='xavier', seed=1)
         std = np.std(layer.weights)
         expected = np.sqrt(2.0 / (100 + 100))
         assert 0.5 * expected < std < 2 * expected
 
-    def test_both_init_and_activation_raises_and_auto_rejected(self):
-        with pytest.raises(ValueError, match="Cannot pass both"):
-            DenseLayer(10, 10, init='he', activation='relu')
+    def test_removed_activation_keyword_and_auto_rejected(self):
+        with pytest.raises(TypeError):
+            DenseLayer(10, 10, activation='relu')
         with pytest.raises(ValueError):
             DenseLayer(10, 10, init='auto')
 
@@ -496,13 +497,10 @@ class TestOptimizers:
         opt.advance_step()
         assert opt.iterations == 1
 
-    def test_deprecated_optimizer_hooks_warn(self):
+    def test_removed_optimizer_hooks_are_not_available(self):
         opt = SGD(learning_rate=1.0, decay=0.1)
-        with pytest.warns(DeprecationWarning, match="pre_update_lr"):
-            opt.pre_update_lr()
-        with pytest.warns(DeprecationWarning, match="post_update_params"):
-            opt.post_update_params()
-        assert opt.iterations == 1
+        assert not hasattr(opt, "pre_update_lr")
+        assert not hasattr(opt, "post_update_params")
 
     def test_adam_update_stores_moments_in_optimizer_state(self):
         layer = self._make_layer()
@@ -776,7 +774,7 @@ class TestModelIntegration:
         # should not raise
         model.fit(X, y, epochs=5, print_every=1, validation_data=(X_val, y_val))
 
-    def test_legacy_accuracy_kwarg_still_works(self):
+    def test_removed_accuracy_keyword_is_rejected(self):
         np.random.seed(0)
         X = np.random.randn(20, 2)
         y = np.random.randint(0, 2, size=(20, 1)).astype(float)
@@ -786,13 +784,8 @@ class TestModelIntegration:
         model.add(ReLU())
         model.add(DenseLayer(4, 1, seed=2))
         model.add(Sigmoid())
-        with pytest.warns(DeprecationWarning, match="accuracy="):
-            model.set(loss=BinaryCrossEntropy(), optimizer=Adam(),
-                      accuracy=MAccuracy())
-
-        model.fit(X, y, epochs=2, print_every=1)
-        _, results = model.evaluate(X, y)
-        assert 'accuracy' in results
+        with pytest.raises(TypeError, match="accuracy"):
+            model.set(loss=BinaryCrossEntropy(), optimizer=Adam(), accuracy=MAccuracy())
 
 
 # ---------------------------------------------------------------------------
@@ -1166,26 +1159,13 @@ class TestPR02LifecycleAndState:
                 metrics={"custom": CustomMatrixMetric()},
             )
 
-    def test_accuracy_kwarg_collisions_and_coexistence(self):
+    def test_metric_list_collisions_are_rejected_without_mutation(self):
         model = Model()
         model.add(DenseLayer(2, 1, seed=1))
         model.add(Sigmoid())
         initial_loss = BinaryCrossEntropy()
         initial_opt = Adam()
         model.set(loss=initial_loss, optimizer=initial_opt, metrics=[Precision()])
-
-        # Collision with dict key 'accuracy' or list Accuracy() must not mutate model.
-        for bad_metrics in ({"accuracy": MAccuracy()}, [MAccuracy()]):
-            with pytest.raises(ValueError):
-                model.set(
-                    loss=MeanSquaredError(),
-                    optimizer=SGD(),
-                    accuracy=MAccuracy(),
-                    metrics=bad_metrics,
-                )
-            assert model.loss is initial_loss
-            assert model.optimizer is initial_opt
-            assert list(model.metrics.keys()) == ["precision"]
 
         # Duplicate derived names in list are rejected without mutating model.
         with pytest.raises(ValueError):
@@ -1196,15 +1176,8 @@ class TestPR02LifecycleAndState:
             )
         assert model.loss is initial_loss
 
-        # Coexistence with differently named metrics is allowed (with warning).
-        with pytest.warns(DeprecationWarning, match="accuracy="):
-            model.set(
-                loss=BinaryCrossEntropy(),
-                optimizer=Adam(),
-                accuracy=MAccuracy(),
-                metrics={"f1": F1Score()},
-            )
-        assert set(model.metrics.keys()) == {"accuracy", "f1"}
+        with pytest.raises(TypeError, match="accuracy"):
+            model.set(loss=BinaryCrossEntropy(), optimizer=Adam(), accuracy=MAccuracy())
 
 
 # ---------------------------------------------------------------------------
@@ -1267,7 +1240,7 @@ class TestPR03DeprecationsAndMetadata:
         assert not (root / "requirements.txt").exists()
 
         pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'version = "1.2.0"' in pyproject_text
+        assert 'version = "1.3.0"' in pyproject_text
         assert 'requires-python = ">=3.9"' in pyproject_text
         assert '"numpy>=1.23"' in pyproject_text
         assert '"Development Status :: 4 - Beta"' in pyproject_text
@@ -1275,6 +1248,7 @@ class TestPR03DeprecationsAndMetadata:
         assert '"Programming Language :: Python :: 3.8"' not in pyproject_text
         assert 'Documentation = "https://vanillanets.cohernt.xyz"' in pyproject_text
         assert 'examples = [' in pyproject_text and '"scikit-learn"' in pyproject_text
+        assert 'plots = [' in pyproject_text and '"matplotlib>=3.5"' in pyproject_text
         assert "py.typed" not in pyproject_text
 
 
@@ -1658,6 +1632,77 @@ class TestPhase2Inspection:
         for report in (cce_report, mse_report, bce_report):
             assert report["passed"], report
             assert report["max_relative_error"] < 1e-5
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: local views and final deprecation removal
+# ---------------------------------------------------------------------------
+
+class TestPhase3Views:
+
+    @staticmethod
+    def _model():
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD(), metrics={"accuracy": MAccuracy()})
+        return model
+
+    def test_console_monitor_writes_epoch_logs_without_ansi_when_disabled(self):
+        monitor_output = io.StringIO()
+        model = self._model()
+        monitor = ConsoleMonitor(every=2, stream=monitor_output, color=False)
+        ctx = TrainingContext(
+            model=model,
+            epoch=1,
+            logs={"loss": 0.8, "accuracy": 0.5, "lr": 0.01},
+        )
+        monitor.on_epoch_end(ctx)
+        assert monitor_output.getvalue() == ""
+        ctx.epoch = 2
+        monitor.on_epoch_end(ctx)
+        text = monitor_output.getvalue()
+        assert "epoch 2" in text and "loss=0.80000" in text
+        assert "\033" not in text
+
+    def test_dashboard_is_local_serves_inline_page_and_exports_replay(self, tmp_path):
+        with pytest.raises(ValueError, match="127.0.0.1"):
+            Dashboard(host="0.0.0.0")
+
+        dashboard = Dashboard()
+        try:
+            url = dashboard.start()
+            with urlopen(url, timeout=2) as response:
+                page = response.read().decode("utf-8")
+            assert "EventSource" in page and "<svg" in page
+
+            dashboard.publish({"epoch": 1, "logs": {"loss": np.float64(0.25)}})
+            with urlopen(f"{url}/events", timeout=2) as response:
+                assert response.readline() == b": connected\n"
+                assert response.readline() == b"\n"
+                assert b'"epoch":1' in response.readline()
+            dashboard.publish({"non_finite": float("nan")})
+            assert dashboard.events[-1]["non_finite"] is None
+            replay_path = dashboard.save_run(tmp_path / "run")
+            replay = replay_path.read_text(encoding="utf-8")
+            assert replay_path.name == "run.html"
+            assert "0.25" in replay and "EventSource(null)" not in replay
+        finally:
+            dashboard.close()
+
+    def test_dashboard_callback_records_epoch_events(self):
+        dashboard = Dashboard()
+        model = self._model()
+        try:
+            ctx = TrainingContext(model=model, epoch=3, step=8, logs={"loss": 0.3})
+            dashboard.on_train_begin(ctx)
+            dashboard.on_epoch_end(ctx)
+            dashboard.on_train_end(ctx)
+            assert dashboard.url is not None
+            assert dashboard.events[0]["epoch"] == 3
+            assert dashboard.events[-1]["event"] == "train_end"
+        finally:
+            dashboard.close()
 
 
 if __name__ == "__main__":

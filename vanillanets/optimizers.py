@@ -1,4 +1,3 @@
-import warnings
 import weakref
 
 import numpy as np
@@ -22,26 +21,6 @@ class _BaseOptimizer:
 
     def advance_step(self):
         self.iterations += 1
-
-    def pre_update_lr(self):
-        """Deprecated alias for :meth:`update_learning_rate` (removed in v1.3.0)."""
-        warnings.warn(
-            "pre_update_lr() is deprecated and will be removed in v1.3.0; "
-            "use update_learning_rate() instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        self.update_learning_rate()
-
-    def post_update_params(self):
-        """Deprecated alias for :meth:`advance_step` (removed in v1.3.0)."""
-        warnings.warn(
-            "post_update_params() is deprecated and will be removed in v1.3.0; "
-            "use advance_step() instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        self.advance_step()
 
     def reset(self):
         """Clear per-layer optimizer state and reset step tracking."""

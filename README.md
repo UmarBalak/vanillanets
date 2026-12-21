@@ -1,4 +1,4 @@
-# VanillaNets v1.2.0
+# VanillaNets v1.3.0
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/downloads/)
 [![NumPy](https://img.shields.io/badge/dependency-numpy%201.23%2B-green)](https://numpy.org/)
@@ -57,6 +57,11 @@ Whether you're a student learning fundamentals, a researcher prototyping new ide
 a fresh optimizer. Optimizer moment/velocity state and training counters are not
 serialized, so a loaded model starts with empty optimizer state.
 
+### Views and Optional Plots
+* ANSI `ConsoleMonitor` callback for compact terminal progress
+* Local-only `Dashboard` with live Server-Sent Events and standalone `run.html` replay exports
+* Optional matplotlib helpers: `plot_history`, `plot_weights`, and `plot_decision_boundary`
+
 ### Performance Optimizations
 * Fused Softmax + Categorical Cross-Entropy backward pass (faster training), including sparse and soft categorical targets
 * Efficient NumPy vectorization throughout
@@ -72,6 +77,12 @@ Install directly from PyPI:
 
 ```bash
 pip install vanillanets
+```
+
+For matplotlib-based plot helpers:
+
+```bash
+pip install "vanillanets[plots]"
 ```
 
 ### From Source
@@ -276,7 +287,17 @@ VanillaNets is built on the principle that **understanding requires transparency
 
 ## Project Status
 
-### v1.2.0 - Beta
+### v1.3.0 - Beta
+
+**Fully Implemented & Tested:**
+
+* ANSI `ConsoleMonitor` and local-only SSE `Dashboard` views
+* Self-contained `run.html` replay exports
+* Optional matplotlib plots through `vanillanets[plots]`
+* Removal of the `activation=` constructor argument and legacy optimizer hooks
+* 124 regression and integration tests
+
+### Earlier capabilities
 
 **Fully Implemented & Tested:**
 - ✓ Dense layer implementation with He, Xavier, normal, and uniform weight initialization

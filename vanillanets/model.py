@@ -1,6 +1,5 @@
 import json
 import time
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -56,12 +55,10 @@ class Model:
             )
 
     # Set loss, optimizer and metrics
-    def set(self, *, loss, optimizer, accuracy=None, metrics=None, reset_optimizer=False):
+    def set(self, *, loss, optimizer, metrics=None, reset_optimizer=False):
         """
         loss: a loss instance (CategoricalCrossEntropy, BinaryCrossEntropy, MeanSquaredError)
         optimizer: an optimizer instance
-        accuracy: (deprecated) single metric object with a .calculate(predictions, y) method.
-                  Automatically folded into `metrics` under 'accuracy' when that name is free.
         metrics: dict of {name: metric_object} or list of metric objects.
                  Each metric object must implement .calculate(predictions, y) and return a scalar.
                  Examples: Accuracy(), Precision(), Recall(), F1Score(),
@@ -85,21 +82,6 @@ class Model:
                         )
                     self._validate_scalar_metric(name, metric)
                     new_metrics[name] = metric
-
-        if accuracy is not None:
-            if "accuracy" in new_metrics:
-                raise ValueError(
-                    "Cannot pass both 'accuracy' and a metric named 'accuracy' in "
-                    "'metrics'; use 'metrics' alone."
-                )
-            self._validate_scalar_metric("accuracy", accuracy)
-            warnings.warn(
-                "Model.set(accuracy=...) is deprecated and will be removed in v1.2.0; "
-                "pass metrics={'accuracy': ...} or metrics=[Accuracy()] instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            new_metrics["accuracy"] = accuracy
 
         self.loss = loss
         self.optimizer = optimizer
