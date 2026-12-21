@@ -48,6 +48,7 @@ __license__ = "MIT"
 # Core model and layer
 from .model import Model
 from .layers import DenseLayer
+from .callbacks import Callback, History, TrainingContext
 
 # Activation functions
 from .activations import (
@@ -86,6 +87,9 @@ __all__ = [
     # Core
     "Model",
     "DenseLayer",
+    "Callback",
+    "History",
+    "TrainingContext",
     # Activations
     "Linear",
     "ReLU",

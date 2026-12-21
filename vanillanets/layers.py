@@ -1,31 +1,45 @@
+import warnings
+
 import numpy as np
 
 
 class DenseLayer:
-    def __init__(self, n_inputs, n_neurons, *, activation='relu', init='auto',
+    def __init__(self, n_inputs, n_neurons, *, init=None, activation=None,
                  distribution='normal', bias_init='zeros', seed=None):
         """
         n_inputs: fan-in
         n_neurons: fan-out
-        activation: 'relu', 'leaky_relu', 'tanh', 'sigmoid', 'softmax', 'linear'
-        init: 'auto' | 'he' | 'xavier'
+        init: 'he' | 'xavier' | None (defaults to 'xavier' when activation is also None)
+        activation: deprecated; removed in v1.3.0. Cannot be combined with init.
+                    Maps 'relu' / 'leaky_relu' to 'he', otherwise 'xavier'.
         distribution: 'normal' or 'uniform'
         bias_init: 'zeros' or float (small constant)
-        seed: optional int for reproducibility
+        seed: optional int for reproducible weight initialization
         """
+        if init is not None and activation is not None:
+            raise ValueError(
+                "Cannot pass both 'init' and 'activation'; "
+                "pass init='he' or init='xavier'."
+            )
+
+        if init is None:
+            if activation is None:
+                init = 'xavier'
+            else:
+                warnings.warn(
+                    "DenseLayer(activation=...) is deprecated and will be removed "
+                    "in v1.3.0; pass init='he' or init='xavier' instead.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                init = 'he' if activation in ('relu', 'leaky_relu') else 'xavier'
+
         if seed is not None:
             rng = np.random.default_rng(seed)
         else:
             rng = np.random.default_rng()
 
         fan_in, fan_out = n_inputs, n_neurons
-
-        # choose initializer
-        if init == 'auto':
-            if activation in ('relu', 'leaky_relu'):
-                init = 'he'
-            else:
-                init = 'xavier'
 
         if init == 'he':
             # std = sqrt(2 / fan_in)
@@ -49,7 +63,7 @@ class DenseLayer:
                 self.weights = rng.uniform(-limit, limit, size=(fan_in, fan_out))
 
         else:
-            raise ValueError("init must be 'auto', 'he', or 'xavier'")
+            raise ValueError("init must be 'he' or 'xavier'")
 
         # biases: prefer zeros; optionally small positive for ReLU to reduce dead units
         if bias_init == 'zeros':
@@ -69,14 +83,14 @@ class DenseLayer:
         self.inputs = inputs
         self.output = np.dot(inputs, self.weights) + self.biases
 
-    def backward(self, dvalues):
+    def backward(self, grad_output):
         # Gradients on parameters
         # self.inputs.T is the transposed inputs from the forward pass
-        self.dweights = np.dot(self.inputs.T, dvalues)
+        self.dweights = np.dot(self.inputs.T, grad_output)
 
         # np.sum with axis=0 calculates the sum of gradients for each bias
         # keepdims=True ensures the output shape matches self.biases (1, n_neurons)
-        self.dbiases = np.sum(dvalues, axis=0, keepdims=True)
+        self.dbiases = np.sum(grad_output, axis=0, keepdims=True)
 
         # Gradient on values to pass to the previous layer
-        self.dinputs = np.dot(dvalues, self.weights.T)
+        self.dinputs = np.dot(grad_output, self.weights.T)

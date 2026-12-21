@@ -26,12 +26,12 @@ class BinaryCrossEntropy(Loss):
             + (1 - y_true) * np.log(1 - y_pred_clipped)
         )
 
-    def backward(self, dvalues, y_true):
-        dvalues, y_true = prepare_targets(dvalues, y_true, "binary")
-        samples = dvalues.shape[0]
-        outputs = dvalues.shape[1]
+    def backward(self, grad_output, y_true):
+        grad_output, y_true = prepare_targets(grad_output, y_true, "binary")
+        samples = grad_output.shape[0]
+        outputs = grad_output.shape[1]
 
-        clipped = np.clip(dvalues, 1e-7, 1 - 1e-7)
+        clipped = np.clip(grad_output, 1e-7, 1 - 1e-7)
         self.dinputs = -(y_true / clipped - (1 - y_true) / (1 - clipped)) / outputs
         self.dinputs = self.dinputs / samples
 
@@ -54,14 +54,14 @@ class CategoricalCrossEntropy(Loss):
 
         return -np.sum(y_true * np.log(y_pred_clipped), axis=1)
 
-    def backward(self, dvalues, y_true):
-        dvalues, y_true = prepare_targets(dvalues, y_true, "categorical")
-        samples = dvalues.shape[0]
+    def backward(self, grad_output, y_true):
+        grad_output, y_true = prepare_targets(grad_output, y_true, "categorical")
+        samples = grad_output.shape[0]
 
         if y_true.ndim == 1:
-            y_true = np.eye(dvalues.shape[1])[y_true]
+            y_true = np.eye(grad_output.shape[1])[y_true]
 
-        clipped = np.clip(dvalues, 1e-7, 1 - 1e-7)
+        clipped = np.clip(grad_output, 1e-7, 1 - 1e-7)
         self.dinputs = -y_true / clipped
         self.dinputs = self.dinputs / samples
 
@@ -90,9 +90,9 @@ class MeanSquaredError(Loss):
         y_pred, y_true = prepare_targets(y_pred, y_true, "regression")
         return np.mean((y_true - y_pred) ** 2, axis=-1)
 
-    def backward(self, dvalues, y_true):
-        dvalues, y_true = prepare_targets(dvalues, y_true, "regression")
-        samples = dvalues.shape[0]
-        outputs = dvalues.shape[1]
-        self.dinputs = -2 * (y_true - dvalues) / outputs
+    def backward(self, grad_output, y_true):
+        grad_output, y_true = prepare_targets(grad_output, y_true, "regression")
+        samples = grad_output.shape[0]
+        outputs = grad_output.shape[1]
+        self.dinputs = -2 * (y_true - grad_output) / outputs
         self.dinputs = self.dinputs / samples

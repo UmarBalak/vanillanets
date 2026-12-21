@@ -17,6 +17,8 @@ Run with:
     pytest test_vanillanets.py -v
 """
 
+import inspect
+import json
 import warnings
 
 import numpy as np
@@ -33,6 +35,7 @@ from vanillanets.losses import (
     SparseCategoricalCrossEntropy,
     MeanSquaredError,
 )
+from vanillanets.callbacks import Callback, History, TrainingContext
 from vanillanets.layers import DenseLayer
 from vanillanets.optimizers import SGD, Adam, Optimizer_SGD, Optimizer_Adam
 from vanillanets.metrics import (
@@ -328,18 +331,34 @@ class TestDenseLayer:
         assert layer.dbiases.shape == layer.biases.shape
         assert layer.dinputs.shape == x.shape
 
-    def test_he_init_auto_for_relu(self):
-        layer = DenseLayer(100, 100, activation='relu', seed=1)
-        std = np.std(layer.weights)
-        expected = np.sqrt(2.0 / 100)
-        # statistical check, not exact
-        assert 0.5 * expected < std < 2 * expected
-
-    def test_xavier_init_auto_for_non_relu(self):
-        layer = DenseLayer(100, 100, activation='tanh', seed=1)
+    def test_default_init_is_xavier_without_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            layer = DenseLayer(100, 100, seed=1)
+        assert not caught
         std = np.std(layer.weights)
         expected = np.sqrt(2.0 / (100 + 100))
         assert 0.5 * expected < std < 2 * expected
+
+    def test_he_init_auto_for_relu(self):
+        with pytest.warns(DeprecationWarning, match="activation="):
+            layer = DenseLayer(100, 100, activation='relu', seed=1)
+        std = np.std(layer.weights)
+        expected = np.sqrt(2.0 / 100)
+        assert 0.5 * expected < std < 2 * expected
+
+    def test_xavier_init_auto_for_non_relu(self):
+        with pytest.warns(DeprecationWarning, match="activation="):
+            layer = DenseLayer(100, 100, activation='tanh', seed=1)
+        std = np.std(layer.weights)
+        expected = np.sqrt(2.0 / (100 + 100))
+        assert 0.5 * expected < std < 2 * expected
+
+    def test_both_init_and_activation_raises_and_auto_rejected(self):
+        with pytest.raises(ValueError, match="Cannot pass both"):
+            DenseLayer(10, 10, init='he', activation='relu')
+        with pytest.raises(ValueError):
+            DenseLayer(10, 10, init='auto')
 
     def test_uniform_distribution_bounds_he(self):
         layer = DenseLayer(100, 50, init='he', distribution='uniform', seed=1)
@@ -477,17 +496,25 @@ class TestOptimizers:
 
     def test_sgd_decay_reduces_lr(self):
         opt = SGD(learning_rate=1.0, decay=0.1)
-        opt.pre_update_lr()  # iteration 0 -> no change
+        opt.update_learning_rate()  # iteration 0 -> no change
         lr0 = opt.current_learning_rate
         opt.iterations = 5
-        opt.pre_update_lr()
+        opt.update_learning_rate()
         lr5 = opt.current_learning_rate
         assert lr5 < lr0
 
-    def test_sgd_post_update_increments_iterations(self):
+    def test_sgd_advance_step_increments_iterations(self):
         opt = SGD()
         assert opt.iterations == 0
-        opt.post_update_params()
+        opt.advance_step()
+        assert opt.iterations == 1
+
+    def test_deprecated_optimizer_hooks_warn(self):
+        opt = SGD(learning_rate=1.0, decay=0.1)
+        with pytest.warns(DeprecationWarning, match="pre_update_lr"):
+            opt.pre_update_lr()
+        with pytest.warns(DeprecationWarning, match="post_update_params"):
+            opt.post_update_params()
         assert opt.iterations == 1
 
     def test_adam_update_stores_moments_in_optimizer_state(self):
@@ -511,7 +538,7 @@ class TestOptimizers:
     def test_adam_decay_reduces_lr(self):
         opt = Adam(learning_rate=1.0, decay=0.1)
         opt.iterations = 5
-        opt.pre_update_lr()
+        opt.update_learning_rate()
         assert opt.current_learning_rate < 1.0
 
     def test_adam_bias_correction_first_step(self):
@@ -1102,7 +1129,7 @@ class TestPR02LifecycleAndState:
 
         adam1 = Adam(learning_rate=0.01)
         adam1.update_params(layer)
-        adam1.post_update_params()
+        adam1.advance_step()
         assert layer in adam1.state
 
         # Swapping to SGD with momentum uses its own WeakKeyDictionary state.
@@ -1283,7 +1310,7 @@ class TestPR03DeprecationsAndMetadata:
         assert not (root / "requirements.txt").exists()
 
         pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'version = "1.0.2"' in pyproject_text
+        assert 'version = "1.1.0"' in pyproject_text
         assert 'requires-python = ">=3.9"' in pyproject_text
         assert '"numpy>=1.23"' in pyproject_text
         assert '"Development Status :: 4 - Beta"' in pyproject_text
@@ -1292,6 +1319,241 @@ class TestPR03DeprecationsAndMetadata:
         assert 'Documentation = "https://vanillanets.cohernt.xyz"' in pyproject_text
         assert 'examples = [' in pyproject_text and '"scikit-learn"' in pyproject_text
         assert "py.typed" not in pyproject_text
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: mini-batch fit, train_step, callbacks, History, grad_output
+# ---------------------------------------------------------------------------
+
+class TestPhase1TrainingLoop:
+
+    def test_grad_output_parameter_name_everywhere(self):
+        for cls in (DenseLayer, Linear, Sigmoid, ReLU, LeakyReLU, Tanh, Softmax):
+            params = list(inspect.signature(cls.backward).parameters.keys())
+            assert params[1] == "grad_output", f"{cls.__name__}.backward uses {params}"
+        for cls in (
+            BinaryCrossEntropy,
+            CategoricalCrossEntropy,
+            MeanSquaredError,
+            _FusedSoftmaxCrossEntropy,
+        ):
+            params = list(inspect.signature(cls.backward).parameters.keys())
+            assert params[1] == "grad_output", f"{cls.__name__}.backward uses {params}"
+
+    def test_batch_size_n_matches_full_batch(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(15, 4))
+        y = rng.integers(0, 3, size=15)
+
+        def make_model():
+            m = Model()
+            m.add(DenseLayer(4, 6, init="he", seed=1))
+            m.add(ReLU())
+            m.add(DenseLayer(6, 3, init="xavier", seed=2))
+            m.add(Softmax())
+            m.set(
+                loss=CategoricalCrossEntropy(),
+                optimizer=Adam(learning_rate=0.02, decay=1e-3),
+                metrics={"accuracy": MAccuracy()},
+            )
+            return m
+
+        m_full = make_model()
+        h_full = m_full.fit(X, y, epochs=5, batch_size=None, shuffle=False, print_every=0)
+
+        m_batch = make_model()
+        h_batch = m_batch.fit(X, y, epochs=5, batch_size=len(X), shuffle=False, print_every=0)
+
+        assert np.allclose(m_full.layers[0].weights, m_batch.layers[0].weights)
+        assert np.allclose(m_full.layers[2].weights, m_batch.layers[2].weights)
+        assert np.allclose(h_full.loss, h_batch.loss)
+        assert np.allclose(h_full.metrics["accuracy"], h_batch.metrics["accuracy"])
+
+    def test_repeated_fit_advances_global_counters_and_train_step(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(10, 2))
+        y = rng.integers(0, 2, size=(10, 1)).astype(float)
+
+        model = Model(seed=42)
+        model.add(DenseLayer(2, 1, init="xavier", seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD(learning_rate=0.01), metrics=[MAccuracy()])
+
+        h1 = model.fit(X, y, epochs=2, batch_size=5, print_every=0)
+        assert model.epoch == 2 and model.step == 4
+        assert h1.epochs == [1, 2]
+        assert h1.steps == [1, 2, 3, 4]
+
+        h2 = model.fit(X, y, epochs=3, batch_size=5, print_every=0)
+        assert model.epoch == 5 and model.step == 10
+        assert h2.epochs == [3, 4, 5]
+        assert h2.steps == [5, 6, 7, 8, 9, 10]
+
+        step_info = model.train_step(X[:4], y[:4])
+        assert model.step == 11
+        assert set(step_info.keys()) == {"loss", "metrics", "lr"}
+
+    def test_seed_affects_shuffle_only_not_layer_weights(self):
+        rng = np.random.default_rng(5)
+        X = rng.normal(size=(12, 3))
+        y = rng.integers(0, 2, size=(12, 1)).astype(float)
+
+        def build():
+            m = Model(seed=99)
+            m.add(DenseLayer(3, 4, init="he", seed=7))
+            m.add(ReLU())
+            m.add(DenseLayer(4, 1, init="xavier", seed=8))
+            m.add(Sigmoid())
+            m.set(loss=BinaryCrossEntropy(), optimizer=SGD(learning_rate=0.05))
+            return m
+
+        m1 = build()
+        w_init = m1.layers[0].weights.copy()
+        h1 = m1.fit(X, y, epochs=2, batch_size=4, shuffle=True, seed=123, print_every=0)
+
+        m2 = build()
+        assert np.array_equal(m2.layers[0].weights, w_init)
+        h2 = m2.fit(X, y, epochs=2, batch_size=4, shuffle=True, seed=123, print_every=0)
+
+        assert np.allclose(h1.step_loss, h2.step_loss)
+        assert np.allclose(m1.layers[0].weights, m2.layers[0].weights)
+
+    def test_epoch_metrics_are_sample_weighted_across_partial_last_batch(self):
+        rng = np.random.default_rng(1)
+        X = rng.normal(size=(5, 2))
+        y = np.array([[1.0], [0.0], [1.0], [0.0], [1.0]])
+
+        model = Model()
+        model.add(DenseLayer(2, 1, init="xavier", seed=1))
+        model.add(Sigmoid())
+        model.set(
+            loss=BinaryCrossEntropy(),
+            optimizer=SGD(learning_rate=0.0),  # keep weights fixed to check exact weighting
+            metrics={"accuracy": MAccuracy()},
+        )
+
+        # batch_size=4 over 5 rows -> sizes [4, 1]
+        history = model.fit(X, y, epochs=1, batch_size=4, shuffle=False, print_every=0)
+        assert len(history.step_loss) == 2
+
+        expected_loss = (4 * history.step_loss[0] + 1 * history.step_loss[1]) / 5.0
+        unweighted_loss = (history.step_loss[0] + history.step_loss[1]) / 2.0
+        assert np.isclose(history.loss[0], expected_loss, atol=1e-12)
+        if not np.isclose(history.step_loss[0], history.step_loss[1]):
+            assert not np.isclose(history.loss[0], unweighted_loss)
+
+        expected_acc = (
+            4 * history.step_metrics["accuracy"][0]
+            + 1 * history.step_metrics["accuracy"][1]
+        ) / 5.0
+        assert np.isclose(history.metrics["accuracy"][0], expected_acc, atol=1e-12)
+
+    def test_callback_hook_order_and_counts_multiepoch_minibatch(self):
+        events = []
+
+        class Recorder(Callback):
+            def on_train_begin(self, ctx):
+                events.append(("train_begin", ctx.epoch, ctx.step))
+
+            def on_train_end(self, ctx):
+                events.append(("train_end", ctx.epoch, ctx.step))
+
+            def on_epoch_begin(self, ctx):
+                events.append(("epoch_begin", ctx.epoch, ctx.step))
+
+            def on_epoch_end(self, ctx):
+                events.append(("epoch_end", ctx.epoch, ctx.step))
+
+            def on_forward_end(self, ctx):
+                events.append(("forward_end", ctx.epoch, ctx.step))
+
+            def on_loss_end(self, ctx):
+                events.append(("loss_end", ctx.epoch, ctx.step))
+
+            def on_backward_end(self, ctx):
+                events.append(("backward_end", ctx.epoch, ctx.step))
+
+            def on_update_end(self, ctx):
+                events.append(("update_end", ctx.epoch, ctx.step))
+
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(10, 2))
+        y = rng.integers(0, 2, size=(10, 1)).astype(float)
+
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD(learning_rate=0.01), metrics=[MAccuracy()])
+
+        history = model.fit(X, y, epochs=2, batch_size=4, print_every=0, callbacks=[Recorder()])
+        assert isinstance(history, History)
+
+        names = [e[0] for e in events]
+        expected_epoch = (
+            ["epoch_begin"]
+            + ["forward_end", "loss_end", "backward_end", "update_end"] * 3
+            + ["epoch_end"]
+        )
+        assert names == ["train_begin"] + expected_epoch * 2 + ["train_end"]
+
+    def test_validation_frequency_and_needs_validation(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(8, 2))
+        y = rng.integers(0, 2, size=(8, 1)).astype(float)
+
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD(), metrics=[MAccuracy()])
+
+        # Without needs_validation, validation runs only on print epochs.
+        h_print_only = model.fit(
+            X, y, epochs=4, print_every=2, validation_data=(X, y)
+        )
+        assert [v is not None for v in h_print_only.val_loss] == [False, True, False, True]
+
+        # With needs_validation=True, validation runs every epoch.
+        class ValWatcher(Callback):
+            needs_validation = True
+
+        h_every = model.fit(
+            X, y, epochs=4, print_every=2, validation_data=(X, y), callbacks=[ValWatcher()]
+        )
+        assert all(v is not None for v in h_every.val_loss)
+
+    def test_stop_training_and_history_json_roundtrip(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(8, 2))
+        y = rng.integers(0, 2, size=(8, 1)).astype(float)
+
+        ended = []
+
+        class StopAtEpoch2(Callback):
+            def on_epoch_end(self, ctx):
+                if ctx.epoch == 2:
+                    ctx.stop_training = True
+
+            def on_train_end(self, ctx):
+                ended.append(ctx.epoch)
+
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=Adam(), metrics=[MAccuracy()])
+
+        history = model.fit(
+            X, y, epochs=5, batch_size=4, print_every=0,
+            validation_data=(X, y), callbacks=[StopAtEpoch2()],
+        )
+        assert history.epochs == [1, 2]
+        assert ended == [2]
+
+        payload = json.dumps(history.to_dict(), default=list)
+        parsed = json.loads(payload)
+        assert parsed["epochs"] == [1, 2]
+        assert len(parsed["step_loss"]) == 4
+        assert parsed["elapsed_seconds"] >= 0
+        assert parsed["config"]["batch_size"] == 4
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# VanillaNets v1.0.2
+# VanillaNets v1.1.0
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/downloads/)
 [![NumPy](https://img.shields.io/badge/dependency-numpy%201.23%2B-green)](https://numpy.org/)
@@ -125,9 +125,11 @@ model.set(
     metrics={'accuracy': Accuracy()}
 )
 
-# Train the model
-model.fit(X_train, y_train, epochs=100, print_every=10, 
-          validation_data=(X_val, y_val))
+# Train the model (returns History; printed training metrics are computed before the update)
+history = model.fit(
+    X_train, y_train, epochs=100, batch_size=32, shuffle=True,
+    print_every=10, validation_data=(X_val, y_val),
+)
 
 # Evaluate on test set
 loss, metrics = model.evaluate(X_test, y_test)
@@ -263,7 +265,7 @@ VanillaNets is built on the principle that **understanding requires transparency
 
 ## Project Status
 
-### v1.0.2 - Beta
+### v1.1.0 - Beta
 
 **Fully Implemented & Tested:**
 - ✓ Dense layer implementation with He, Xavier, normal, and uniform weight initialization

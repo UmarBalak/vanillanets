@@ -34,9 +34,9 @@ def prepare_targets(y_pred, y, kind):
         )
     if y_pred.size == 0 or y.size == 0:
         raise ValueError("y_pred and y must be non-empty")
-    if not np.all(np.isfinite(y_pred)):
+    if not np.isfinite(y_pred).all():
         raise ValueError("y_pred must contain only finite values")
-    if not np.all(np.isfinite(y)):
+    if not np.isfinite(y).all():
         raise ValueError("y must contain only finite values")
     if y.ndim not in (1, 2):
         raise ValueError(
@@ -59,7 +59,7 @@ def prepare_targets(y_pred, y, kind):
                 raise ValueError(
                     "sparse categorical targets must be integral class labels"
                 )
-            if np.any(y < 0) or np.any(y >= n_outputs):
+            if (y < 0).any() or (y >= n_outputs).any():
                 raise ValueError(
                     "sparse categorical targets must be in "
                     f"[0, {n_outputs - 1}]"
@@ -85,7 +85,7 @@ def prepare_targets(y_pred, y, kind):
 
 def _require_real_numeric(array, name):
     dtype = array.dtype
-    if np.issubdtype(dtype, np.integer) or np.issubdtype(dtype, np.floating):
+    if dtype.kind in ("i", "u", "f"):
         return
     raise ValueError(
         f"{name} must have an integer or floating dtype, got {dtype}"
@@ -93,6 +93,6 @@ def _require_real_numeric(array, name):
 
 
 def _is_integral(array):
-    if np.issubdtype(array.dtype, np.integer):
+    if array.dtype.kind in ("i", "u"):
         return True
-    return bool(np.all(array == np.round(array)))
+    return bool((array == np.round(array)).all())
