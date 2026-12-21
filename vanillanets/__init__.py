@@ -1,5 +1,5 @@
 """
-VanillaNets v1.0.0 - A transparent, NumPy-only neural network library.
+VanillaNets - A transparent, NumPy-only neural network library.
 
 A from-scratch implementation of core neural network components using only Python and NumPy.
 Every component is written explicitly with clarity prioritized over convenience.
@@ -8,15 +8,14 @@ Main Classes:
     - Model: Sequential model for building neural networks
     - DenseLayer: Fully connected layers
     - Activation functions: Linear, ReLU, LeakyReLU, Tanh, Sigmoid, Softmax
-    - Loss functions: BinaryCrossEntropy, CategoricalCrossEntropy, SparseCategoricalCrossEntropy, MeanSquaredError
-    - Optimizers: Optimizer_SGD, Optimizer_Adam
+    - Loss functions: BinaryCrossEntropy, CategoricalCrossEntropy, MeanSquaredError
+    - Optimizers: SGD, Adam
     - Metrics: Accuracy, Precision, Recall, F1Score, ConfusionMatrix, R2Score, MAE, RMSE
 
 Example Usage:
-    >>> from vanillanets import Model, DenseLayer
+    >>> from vanillanets import Model, DenseLayer, Adam
     >>> from vanillanets.activations import ReLU, Sigmoid
     >>> from vanillanets.losses import BinaryCrossEntropy
-    >>> from vanillanets.optimizers import Optimizer_Adam
     >>> from vanillanets.metrics import Accuracy
     >>>
     >>> model = Model()
@@ -27,16 +26,22 @@ Example Usage:
     >>>
     >>> model.set(
     ...     loss=BinaryCrossEntropy(),
-    ...     optimizer=Optimizer_Adam(learning_rate=0.01),
+    ...     optimizer=Adam(learning_rate=0.01),
     ...     metrics={'accuracy': Accuracy()}
     ... )
-    >>> model.finalize()
     >>>
     >>> model.fit(X_train, y_train, epochs=100, validation_data=(X_val, y_val))
     >>> predictions = model.predict(X_test)
 """
 
-__version__ = "1.0.0"
+from importlib.metadata import PackageNotFoundError, version as _package_version
+import warnings
+
+try:
+    __version__ = _package_version("vanillanets")
+except PackageNotFoundError:
+    __version__ = "0.0.0+dev"
+
 __author__ = "Umar Balak"
 __license__ = "MIT"
 
@@ -77,9 +82,6 @@ from .metrics import (
     RMSE,
 )
 
-# Legacy accuracy
-from .accuracy import Accuracy as Accuracy_Legacy
-
 __all__ = [
     # Core
     "Model",
@@ -110,5 +112,18 @@ __all__ = [
     "R2Score",
     "MAE",
     "RMSE",
-    "Accuracy_Legacy",
 ]
+
+
+def __getattr__(name):
+    if name == "Accuracy_Legacy":
+        warnings.warn(
+            "Accuracy_Legacy is deprecated and will be removed in v1.2.0; "
+            "use vanillanets.Accuracy instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        from .accuracy import Accuracy as legacy_accuracy
+
+        return legacy_accuracy
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

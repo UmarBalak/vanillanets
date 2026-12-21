@@ -1,9 +1,9 @@
-# VanillaNets v1.0.1
+# VanillaNets v1.0.2
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
-[![NumPy](https://img.shields.io/badge/dependency-numpy%202.3.3%2B-green)](https://numpy.org/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/downloads/)
+[![NumPy](https://img.shields.io/badge/dependency-numpy%201.23%2B-green)](https://numpy.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: Production Ready ✓](https://img.shields.io/badge/status-production%20ready-success)]()
+[![Status: Beta](https://img.shields.io/badge/status-beta-yellow)]()
 
 **A transparent, NumPy-only neural network library designed for learning and experimentation.**
 
@@ -81,8 +81,8 @@ pip install -e ".[dev]"
 
 ### Requirements
 
-- **Python:** 3.8 or higher
-- **NumPy:** 2.3.3+ (for efficient numerical computation)
+- **Python:** 3.9 or higher
+- **NumPy:** 1.23+ (for efficient numerical computation)
 
 ### Verify Installation
 
@@ -91,10 +91,9 @@ import vanillanets
 print(f"VanillaNets {vanillanets.__version__} installed successfully!")
 
 # Import core components
-from vanillanets import Model, DenseLayer
+from vanillanets import Model, DenseLayer, SGD, Adam
 from vanillanets.activations import ReLU, Sigmoid
 from vanillanets.losses import BinaryCrossEntropy
-from vanillanets.optimizers import Optimizer_Adam
 from vanillanets.metrics import Accuracy
 
 print("✓ All modules imported successfully!")
@@ -107,7 +106,7 @@ print("✓ All modules imported successfully!")
 ### Example 1: Binary Classification
 
 ```python
-from vanillanets import Model, DenseLayer, Optimizer_Adam
+from vanillanets import Model, DenseLayer, Adam
 from vanillanets.activations import ReLU, Sigmoid
 from vanillanets.losses import BinaryCrossEntropy
 from vanillanets.metrics import Accuracy
@@ -119,13 +118,12 @@ model.add(ReLU())
 model.add(DenseLayer(64, 1))
 model.add(Sigmoid())
 
-# Compile with loss, optimizer, and metrics
+# Compile with loss, optimizer, and metrics (auto-finalizes)
 model.set(
     loss=BinaryCrossEntropy(),
-    optimizer=Optimizer_Adam(learning_rate=0.01),
+    optimizer=Adam(learning_rate=0.01),
     metrics={'accuracy': Accuracy()}
 )
-model.finalize()
 
 # Train the model
 model.fit(X_train, y_train, epochs=100, print_every=10, 
@@ -142,7 +140,7 @@ predictions = model.predict(X_new)
 ### Example 2: Multiclass Classification
 
 ```python
-from vanillanets import Model, DenseLayer, Optimizer_Adam
+from vanillanets import Model, DenseLayer, SGD
 from vanillanets.activations import ReLU, Softmax
 from vanillanets.losses import CategoricalCrossEntropy
 from vanillanets.metrics import Accuracy
@@ -156,13 +154,12 @@ model.add(ReLU())
 model.add(DenseLayer(64, 10))
 model.add(Softmax())
 
-# Compile
+# Compile (SGD defaults to learning_rate=0.01)
 model.set(
     loss=CategoricalCrossEntropy(),
-    optimizer=Optimizer_Adam(learning_rate=0.05),
+    optimizer=SGD(learning_rate=0.01, momentum=0.9),
     metrics={'accuracy': Accuracy()}
 )
-model.finalize()
 
 # Train
 model.fit(X_train, y_train, epochs=50, print_every=5)
@@ -171,7 +168,7 @@ model.fit(X_train, y_train, epochs=50, print_every=5)
 ### Example 3: Regression
 
 ```python
-from vanillanets import Model, DenseLayer, Optimizer_Adam
+from vanillanets import Model, DenseLayer, Adam
 from vanillanets.activations import Linear, ReLU
 from vanillanets.losses import MeanSquaredError
 from vanillanets.metrics import RMSE, MAE
@@ -186,10 +183,9 @@ model.add(Linear())
 # Compile with multiple metrics
 model.set(
     loss=MeanSquaredError(),
-    optimizer=Optimizer_Adam(learning_rate=0.01),
+    optimizer=Adam(learning_rate=0.01),
     metrics={'rmse': RMSE(), 'mae': MAE()}
 )
-model.finalize()
 
 # Train and evaluate
 model.fit(X_train, y_train, epochs=100, validation_data=(X_val, y_val))
@@ -267,7 +263,7 @@ VanillaNets is built on the principle that **understanding requires transparency
 
 ## Project Status
 
-### v1.0.1 - Production Ready
+### v1.0.2 - Beta
 
 **Fully Implemented & Tested:**
 - ✓ Dense layer implementation with He, Xavier, normal, and uniform weight initialization

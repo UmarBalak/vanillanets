@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} (numpy ${{ matrix.numpy-label }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.9"
+            numpy-spec: "numpy==1.23.*"
+            numpy-label: "1.23"
+          - python-version: "3.9"
+            numpy-spec: "numpy"
+            numpy-label: "latest"
+          - python-version: "3.10"
+            numpy-spec: "numpy==1.23.*"
+            numpy-label: "1.23"
+          - python-version: "3.10"
+            numpy-spec: "numpy"
+            numpy-label: "latest"
+          - python-version: "3.11"
+            numpy-spec: "numpy==1.23.*"
+            numpy-label: "1.23"
+          - python-version: "3.11"
+            numpy-spec: "numpy"
+            numpy-label: "latest"
+          - python-version: "3.12"
+            numpy-spec: "numpy==1.26.*"
+            numpy-label: "1.26"
+          - python-version: "3.12"
+            numpy-spec: "numpy"
+            numpy-label: "latest"
+          - python-version: "3.13"
+            numpy-spec: "numpy==2.1.*"
+            numpy-label: "2.1"
+          - python-version: "3.13"
+            numpy-spec: "numpy"
+            numpy-label: "latest"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "${{ matrix.numpy-spec }}" "pytest>=7.0"
+          pip install --no-build-isolation --no-deps -e .
+
+      - name: Run test suite
+        run: pytest -v
+
+  wheel-quickstart:
+    name: Clean wheel install + README quickstart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip
+          pip install build
+          python -m build --wheel
+
+      - name: Install wheel in clean venv and run README quickstart
+        run: |
+          python -m venv /tmp/clean-venv
+          /tmp/clean-venv/bin/pip install --upgrade pip
+          /tmp/clean-venv/bin/pip install dist/*.whl
+          /tmp/clean-venv/bin/python - <<'PY'
+          import sys
+          import warnings
+          import numpy as np
+
+          with warnings.catch_warnings(record=True) as caught:
+              warnings.simplefilter("always")
+              import vanillanets
+              assert not caught, f"Unexpected warnings on import: {caught}"
+              assert "vanillanets.accuracy" not in sys.modules
+              assert vanillanets.__version__ != "0.0.0+dev"
+
+          from vanillanets import Model, DenseLayer, SGD, Adam
+          from vanillanets.activations import Linear, ReLU, Sigmoid, Softmax
+          from vanillanets.losses import (
+              BinaryCrossEntropy,
+              CategoricalCrossEntropy,
+              MeanSquaredError,
+          )
+          from vanillanets.metrics import Accuracy, MAE, RMSE
+
+          rng = np.random.default_rng(0)
+
+          # Example 1: Binary classification (matching README quickstart)
+          X_train = rng.normal(size=(24, 30))
+          y_train = rng.integers(0, 2, size=(24, 1)).astype(float)
+          X_val = rng.normal(size=(8, 30))
+          y_val = rng.integers(0, 2, size=(8, 1)).astype(float)
+          X_test, y_test = X_val, y_val
+          X_new = rng.normal(size=(4, 30))
+
+          model = Model()
+          model.add(DenseLayer(30, 64))
+          model.add(ReLU())
+          model.add(DenseLayer(64, 1))
+          model.add(Sigmoid())
+          model.set(
+              loss=BinaryCrossEntropy(),
+              optimizer=Adam(learning_rate=0.01),
+              metrics={"accuracy": Accuracy()},
+          )
+          model.fit(X_train, y_train, epochs=5, print_every=5, validation_data=(X_val, y_val))
+          loss, metrics = model.evaluate(X_test, y_test)
+          predictions = model.predict(X_new)
+          assert predictions.shape == (4, 1) and "accuracy" in metrics
+
+          # Example 2: Multiclass classification with SGD (learning_rate=0.01)
+          X_train = rng.normal(size=(20, 784))
+          y_train = rng.integers(0, 10, size=20)
+          model = Model()
+          model.add(DenseLayer(784, 128))
+          model.add(ReLU())
+          model.add(DenseLayer(128, 64))
+          model.add(ReLU())
+          model.add(DenseLayer(64, 10))
+          model.add(Softmax())
+          model.set(
+              loss=CategoricalCrossEntropy(),
+              optimizer=SGD(learning_rate=0.01, momentum=0.9),
+              metrics={"accuracy": Accuracy()},
+          )
+          model.fit(X_train, y_train, epochs=5, print_every=5)
+
+          # Example 3: Regression
+          X_train = rng.normal(size=(20, 8))
+          y_train = rng.normal(size=(20, 1))
+          X_val = rng.normal(size=(6, 8))
+          y_val = rng.normal(size=(6, 1))
+          X_test, y_test = X_val, y_val
+          model = Model()
+          model.add(DenseLayer(8, 64))
+          model.add(ReLU())
+          model.add(DenseLayer(64, 1))
+          model.add(Linear())
+          model.set(
+              loss=MeanSquaredError(),
+              optimizer=Adam(learning_rate=0.01),
+              metrics={"rmse": RMSE(), "mae": MAE()},
+          )
+          model.fit(X_train, y_train, epochs=5, print_every=5, validation_data=(X_val, y_val))
+          loss, metrics = model.evaluate(X_test, y_test)
+          assert "rmse" in metrics and "mae" in metrics
+          PY

@@ -268,7 +268,8 @@ class TestLosses:
         assert not np.any(np.isinf(loss.dinputs))
 
     def test_sparse_categorical_cross_entropy_matches_categorical(self):
-        sparse_loss = SparseCategoricalCrossEntropy()
+        with pytest.warns(DeprecationWarning, match="SparseCategoricalCrossEntropy"):
+            sparse_loss = SparseCategoricalCrossEntropy()
         cat_loss = CategoricalCrossEntropy()
 
         y_pred = np.array([[0.6, 0.3, 0.1], [0.2, 0.2, 0.6]])
@@ -1214,6 +1215,83 @@ class TestPR02LifecycleAndState:
                 metrics={"f1": F1Score()},
             )
         assert set(model.metrics.keys()) == {"accuracy", "f1"}
+
+
+# ---------------------------------------------------------------------------
+# PR 0.3 regressions: PEP 562, deprecations, version fallback, metadata
+# ---------------------------------------------------------------------------
+
+class TestPR03DeprecationsAndMetadata:
+
+    def test_import_vanillanets_is_silent_and_lazy_on_accuracy_legacy(self):
+        import subprocess
+        import sys
+
+        code = (
+            "import sys, warnings\n"
+            "with warnings.catch_warnings(record=True) as caught:\n"
+            "    warnings.simplefilter('always')\n"
+            "    import vanillanets\n"
+            "    assert not caught, f'Unexpected warnings: {caught}'\n"
+            "    assert 'vanillanets.accuracy' not in sys.modules\n"
+            "    assert 'Accuracy_Legacy' not in vanillanets.__all__\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert proc.returncode == 0
+
+    def test_accuracy_legacy_pep562_warns_and_unknown_attr_raises(self):
+        with pytest.warns(DeprecationWarning, match="Accuracy_Legacy"):
+            legacy_cls = vanillanets.Accuracy_Legacy
+        assert legacy_cls is LegacyAccuracy
+
+        with pytest.raises(AttributeError):
+            _ = vanillanets.NoSuchPublicSymbol
+
+    def test_public_all_orders_new_optimizers_before_deprecated(self):
+        idx_sgd = vanillanets.__all__.index("SGD")
+        idx_adam = vanillanets.__all__.index("Adam")
+        idx_old_sgd = vanillanets.__all__.index("Optimizer_SGD")
+        idx_old_adam = vanillanets.__all__.index("Optimizer_Adam")
+        assert idx_sgd < idx_old_sgd
+        assert idx_adam < idx_old_adam
+
+    def test_version_fallback_when_distribution_not_found(self, monkeypatch):
+        import importlib
+        import importlib.metadata
+
+        def raise_not_found(_name):
+            raise importlib.metadata.PackageNotFoundError(_name)
+
+        monkeypatch.setattr(importlib.metadata, "version", raise_not_found)
+        importlib.reload(vanillanets)
+        try:
+            assert vanillanets.__version__ == "0.0.0+dev"
+        finally:
+            monkeypatch.undo()
+            importlib.reload(vanillanets)
+
+    def test_pyproject_single_source_metadata(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        assert not (root / "setup.py").exists()
+        assert not (root / "requirements.txt").exists()
+
+        pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'version = "1.0.2"' in pyproject_text
+        assert 'requires-python = ">=3.9"' in pyproject_text
+        assert '"numpy>=1.23"' in pyproject_text
+        assert '"Development Status :: 4 - Beta"' in pyproject_text
+        assert '"Programming Language :: Python :: 3.13"' in pyproject_text
+        assert '"Programming Language :: Python :: 3.8"' not in pyproject_text
+        assert 'Documentation = "https://vanillanets.cohernt.xyz"' in pyproject_text
+        assert 'examples = [' in pyproject_text and '"scikit-learn"' in pyproject_text
+        assert "py.typed" not in pyproject_text
 
 
 if __name__ == "__main__":

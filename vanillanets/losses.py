@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 
 from vanillanets._targets import prepare_targets
@@ -66,11 +68,20 @@ class CategoricalCrossEntropy(Loss):
 
 class SparseCategoricalCrossEntropy(CategoricalCrossEntropy):
     """
+    Deprecated alias for :class:`CategoricalCrossEntropy` (removed in v1.2.0).
+
     Accepts integer class labels (y_true shape (n,)).
     forward/backward inherited from CategoricalCrossEntropy, which
     already branches on sparse labels of shape (n,).
     """
-    pass
+
+    def __init__(self):
+        warnings.warn(
+            "SparseCategoricalCrossEntropy is deprecated and will be removed in "
+            "v1.2.0; CategoricalCrossEntropy accepts sparse labels directly.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
 
 
 class MeanSquaredError(Loss):
