@@ -3,10 +3,9 @@ Comprehensive test suite for the nn library.
 
 Covers every class:
 - activations.py   : Linear, Sigmoid, ReLU, LeakyReLU, Tanh, Softmax
-- losses.py        : BinaryCrossEntropy, CategoricalCrossEntropy,
-                      SparseCategoricalCrossEntropy, MeanSquaredError
+- losses.py        : BinaryCrossEntropy, CategoricalCrossEntropy, MeanSquaredError
 - layers.py        : DenseLayer (init modes, forward, backward)
-- optimizers.py    : SGD, Adam, Optimizer_SGD, Optimizer_Adam
+- optimizers.py    : SGD, Adam
 - _fused.py        : _FusedSoftmaxCrossEntropy
 - metrics.py       : Accuracy, Precision, Recall, F1Score, ConfusionMatrix,
                       R2Score, MAE, RMSE
@@ -32,12 +31,13 @@ from vanillanets.activations import Linear, Sigmoid, ReLU, LeakyReLU, Tanh, Soft
 from vanillanets.losses import (
     BinaryCrossEntropy,
     CategoricalCrossEntropy,
-    SparseCategoricalCrossEntropy,
     MeanSquaredError,
 )
 from vanillanets.callbacks import Callback, History, TrainingContext
 from vanillanets.layers import DenseLayer
-from vanillanets.optimizers import SGD, Adam, Optimizer_SGD, Optimizer_Adam
+from vanillanets.monitors import HealthCheck, LayerStats, TrainingRecorder
+from vanillanets.optimizers import SGD, Adam
+from vanillanets.testing import check_gradients
 from vanillanets.metrics import (
     Accuracy as MAccuracy,
     Precision,
@@ -48,7 +48,6 @@ from vanillanets.metrics import (
     MAE,
     RMSE,
 )
-from vanillanets.accuracy import Accuracy as LegacyAccuracy
 from vanillanets.model import Model
 
 
@@ -269,18 +268,6 @@ class TestLosses:
         loss.backward(dvalues, y_true)
         assert not np.any(np.isnan(loss.dinputs))
         assert not np.any(np.isinf(loss.dinputs))
-
-    def test_sparse_categorical_cross_entropy_matches_categorical(self):
-        with pytest.warns(DeprecationWarning, match="SparseCategoricalCrossEntropy"):
-            sparse_loss = SparseCategoricalCrossEntropy()
-        cat_loss = CategoricalCrossEntropy()
-
-        y_pred = np.array([[0.6, 0.3, 0.1], [0.2, 0.2, 0.6]])
-        y_true = np.array([0, 2])
-
-        sparse_result = sparse_loss.calculate(y_pred, y_true)
-        cat_result = cat_loss.calculate(y_pred, y_true)
-        assert np.isclose(sparse_result, cat_result)
 
     def test_mean_squared_error_forward(self):
         loss = MeanSquaredError()
@@ -550,13 +537,11 @@ class TestOptimizers:
         delta = layer.weights - DenseLayer(3, 2, seed=1).weights
         assert np.allclose(delta, -0.01, atol=1e-3)
 
-    def test_deprecated_optimizer_aliases_warn(self):
-        with pytest.warns(DeprecationWarning, match="Optimizer_SGD"):
-            opt_sgd = Optimizer_SGD()
-        assert isinstance(opt_sgd, SGD)
-        with pytest.warns(DeprecationWarning, match="Optimizer_Adam"):
-            opt_adam = Optimizer_Adam()
-        assert isinstance(opt_adam, Adam)
+    def test_removed_optimizer_aliases_are_not_available(self):
+        import vanillanets.optimizers as optimizers
+
+        assert not hasattr(optimizers, "Optimizer_SGD")
+        assert not hasattr(optimizers, "Optimizer_Adam")
 
 
 # ---------------------------------------------------------------------------
@@ -674,28 +659,6 @@ class TestMetricsRegression:
         assert np.isclose(MAE().calculate(y_pred, y_true_1d), 2.0 / 3.0)
         assert np.isclose(RMSE().calculate(y_pred, y_true_1d), np.sqrt(4.0 / 3.0))
         assert np.isfinite(R2Score().calculate(y_pred, y_true_1d))
-
-
-class TestLegacyAccuracy:
-    """accuracy.py's standalone Accuracy class (post-fix)."""
-
-    def test_binary_shapes(self):
-        predictions = np.array([[0.9], [0.1], [0.6]])
-        y = np.array([[1], [0], [1]])
-        acc = LegacyAccuracy().calculate(predictions, y)
-        assert np.isclose(acc, 1.0)
-
-    def test_multiclass_onehot(self):
-        predictions = np.array([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1]])
-        y = np.array([[1, 0, 0], [0, 1, 0]])
-        acc = LegacyAccuracy().calculate(predictions, y)
-        assert np.isclose(acc, 1.0)
-
-    def test_multiclass_sparse(self):
-        predictions = np.array([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1]])
-        y = np.array([0, 0])  # second sample wrong
-        acc = LegacyAccuracy().calculate(predictions, y)
-        assert np.isclose(acc, 0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -825,7 +788,7 @@ class TestModelIntegration:
         model.add(Sigmoid())
         with pytest.warns(DeprecationWarning, match="accuracy="):
             model.set(loss=BinaryCrossEntropy(), optimizer=Adam(),
-                      accuracy=LegacyAccuracy())
+                      accuracy=MAccuracy())
 
         model.fit(X, y, epochs=2, print_every=1)
         _, results = model.evaluate(X, y)
@@ -1217,7 +1180,7 @@ class TestPR02LifecycleAndState:
                 model.set(
                     loss=MeanSquaredError(),
                     optimizer=SGD(),
-                    accuracy=LegacyAccuracy(),
+                    accuracy=MAccuracy(),
                     metrics=bad_metrics,
                 )
             assert model.loss is initial_loss
@@ -1229,7 +1192,7 @@ class TestPR02LifecycleAndState:
             model.set(
                 loss=MeanSquaredError(),
                 optimizer=SGD(),
-                metrics=[MAccuracy(), LegacyAccuracy()],
+                metrics=[MAccuracy(), MAccuracy()],
             )
         assert model.loss is initial_loss
 
@@ -1238,7 +1201,7 @@ class TestPR02LifecycleAndState:
             model.set(
                 loss=BinaryCrossEntropy(),
                 optimizer=Adam(),
-                accuracy=LegacyAccuracy(),
+                accuracy=MAccuracy(),
                 metrics={"f1": F1Score()},
             )
         assert set(model.metrics.keys()) == {"accuracy", "f1"}
@@ -1250,7 +1213,7 @@ class TestPR02LifecycleAndState:
 
 class TestPR03DeprecationsAndMetadata:
 
-    def test_import_vanillanets_is_silent_and_lazy_on_accuracy_legacy(self):
+    def test_import_vanillanets_is_silent_without_removed_legacy_accuracy(self):
         import subprocess
         import sys
 
@@ -1260,7 +1223,6 @@ class TestPR03DeprecationsAndMetadata:
             "    warnings.simplefilter('always')\n"
             "    import vanillanets\n"
             "    assert not caught, f'Unexpected warnings: {caught}'\n"
-            "    assert 'vanillanets.accuracy' not in sys.modules\n"
             "    assert 'Accuracy_Legacy' not in vanillanets.__all__\n"
         )
         proc = subprocess.run(
@@ -1271,21 +1233,16 @@ class TestPR03DeprecationsAndMetadata:
         )
         assert proc.returncode == 0
 
-    def test_accuracy_legacy_pep562_warns_and_unknown_attr_raises(self):
-        with pytest.warns(DeprecationWarning, match="Accuracy_Legacy"):
-            legacy_cls = vanillanets.Accuracy_Legacy
-        assert legacy_cls is LegacyAccuracy
-
+    def test_removed_legacy_accuracy_and_unknown_attr_raise(self):
+        with pytest.raises(AttributeError):
+            _ = vanillanets.Accuracy_Legacy
         with pytest.raises(AttributeError):
             _ = vanillanets.NoSuchPublicSymbol
 
-    def test_public_all_orders_new_optimizers_before_deprecated(self):
-        idx_sgd = vanillanets.__all__.index("SGD")
-        idx_adam = vanillanets.__all__.index("Adam")
-        idx_old_sgd = vanillanets.__all__.index("Optimizer_SGD")
-        idx_old_adam = vanillanets.__all__.index("Optimizer_Adam")
-        assert idx_sgd < idx_old_sgd
-        assert idx_adam < idx_old_adam
+    def test_removed_phase_zero_aliases_are_not_exported(self):
+        assert "Optimizer_SGD" not in vanillanets.__all__
+        assert "Optimizer_Adam" not in vanillanets.__all__
+        assert "SparseCategoricalCrossEntropy" not in vanillanets.__all__
 
     def test_version_fallback_when_distribution_not_found(self, monkeypatch):
         import importlib
@@ -1310,7 +1267,7 @@ class TestPR03DeprecationsAndMetadata:
         assert not (root / "requirements.txt").exists()
 
         pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'version = "1.1.0"' in pyproject_text
+        assert 'version = "1.2.0"' in pyproject_text
         assert 'requires-python = ">=3.9"' in pyproject_text
         assert '"numpy>=1.23"' in pyproject_text
         assert '"Development Status :: 4 - Beta"' in pyproject_text
@@ -1554,6 +1511,153 @@ class TestPhase1TrainingLoop:
         assert len(parsed["step_loss"]) == 4
         assert parsed["elapsed_seconds"] >= 0
         assert parsed["config"]["batch_size"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: inspection, persistence, recorder, and gradient checking
+# ---------------------------------------------------------------------------
+
+class TestPhase2Inspection:
+
+    @staticmethod
+    def _categorical_model():
+        model = Model()
+        model.add(DenseLayer(2, 3, init="he", seed=1))
+        model.add(ReLU())
+        model.add(DenseLayer(3, 2, init="xavier", seed=2))
+        model.add(Softmax())
+        model.set(
+            loss=CategoricalCrossEntropy(),
+            optimizer=Adam(learning_rate=0.01),
+            metrics={"accuracy": MAccuracy()},
+        )
+        return model
+
+    def test_trace_returns_probe_data_and_restores_training_caches(self):
+        X = np.array([[0.2, -0.5], [0.4, 0.1], [-0.1, 0.3]])
+        y = np.array([0, 1, 0])
+        model = self._categorical_model()
+        model.train_step(X, y)
+        cached = [
+            {attr: getattr(layer, attr, None) for attr in ("inputs", "output", "dinputs", "dweights", "dbiases")}
+            for layer in model.layers
+        ]
+        weights_before = [layer.weights.copy() for layer in model.layers if hasattr(layer, "weights")]
+        state_before = {
+            layer: {name: array.copy() for name, array in state.items()}
+            for layer, state in model.optimizer.state.items()
+        }
+
+        result = model.trace(X[:2], y[:2])
+
+        assert result["per_sample_loss"].shape == (2,)
+        assert result["layers"][-1]["fused"] is True
+        assert result["layers"][-1]["dweights"] is None
+        assert len(result["optimizer_update"]) == 2
+        for layer, saved in zip(model.layers, cached):
+            for attr, value in saved.items():
+                restored = getattr(layer, attr, None)
+                if value is None:
+                    assert restored is None
+                else:
+                    assert np.array_equal(restored, value)
+        for layer, before in zip((l for l in model.layers if hasattr(l, "weights")), weights_before):
+            assert np.array_equal(layer.weights, before)
+        for layer, state in state_before.items():
+            for name, before in state.items():
+                assert np.array_equal(model.optimizer.state[layer][name], before)
+
+    def test_trace_preview_matches_next_update(self):
+        X = np.array([[0.2, -0.5], [0.4, 0.1], [-0.1, 0.3]])
+        y = np.array([0, 1, 0])
+        model = self._categorical_model()
+        traced = model.trace(X, y)
+        expected = {entry["index"]: entry for entry in traced["optimizer_update"]}
+        before = {
+            index: layer.weights.copy()
+            for index, layer in enumerate(model.layers)
+            if hasattr(layer, "weights")
+        }
+        model.train_step(X, y)
+        for index, weights in before.items():
+            assert np.allclose(
+                model.layers[index].weights - weights,
+                expected[index]["weight_delta"],
+            )
+
+    def test_per_sample_loss_reduces_binary_outputs_only_at_public_boundary(self):
+        model = Model()
+        model.add(DenseLayer(2, 2, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD())
+        X = np.array([[0.1, 0.4], [0.2, -0.5]])
+        y = np.array([[1.0, 0.0], [0.0, 1.0]])
+        assert model.loss.forward(model.predict(X), y).shape == (2, 2)
+        assert model.per_sample_loss(X, y).shape == (2,)
+
+    def test_describe_step_is_the_next_real_delta(self):
+        layer = DenseLayer(2, 2, seed=1)
+        layer.dweights = np.full_like(layer.weights, 0.25)
+        layer.dbiases = np.full_like(layer.biases, -0.5)
+        for optimizer in (SGD(learning_rate=0.1, momentum=0.9), Adam(learning_rate=0.1)):
+            preview = optimizer.describe_step(layer, (0, 1))
+            before = layer.weights.copy()
+            optimizer.update_params(layer)
+            assert np.isclose(layer.weights[0, 1] - before[0, 1], preview["delta"])
+
+    def test_snapshot_save_and_load_preserve_predictions_but_reset_optimizer_state(self, tmp_path):
+        X = np.array([[0.2, -0.5], [0.4, 0.1], [-0.1, 0.3]])
+        y = np.array([0, 1, 0])
+        model = self._categorical_model()
+        model.train_step(X, y)
+        snapshot = model.snapshot()
+        snapshot[0]["weights"][:] = 0
+        assert not np.all(model.layers[0].weights == 0)
+
+        path = tmp_path / "classification_model"
+        expected = model.predict(X).copy()
+        model.save(path)
+        loaded = Model.load(path)
+        assert np.allclose(loaded.predict(X), expected)
+        assert len(loaded.optimizer.state) == 0
+        assert "Total parameters" in loaded.summary()
+
+    def test_recorder_stats_healthcheck_and_gradient_checker(self, tmp_path):
+        X = np.array([[0.2, -0.5], [0.4, 0.1], [-0.1, 0.3]])
+        y = np.array([0, 1, 0])
+        model = self._categorical_model()
+        recorder = TrainingRecorder(every=1, max_snapshots=1)
+        stats = LayerStats()
+        health = HealthCheck(action="stop", dead_relu_threshold=1.1)
+        model.fit(X, y, epochs=1, batch_size=2, print_every=0, callbacks=[recorder, stats, health])
+        assert len(recorder.snapshots) == 1
+        assert stats.records and "activation_mean" in stats.records[0]["layers"]["1"]
+        recorder.to_npz(tmp_path / "recording.npz")
+        assert (tmp_path / "recording.npz").exists()
+        report = check_gradients(self._categorical_model(), X[:2], y[:2])
+        assert report["passed"], report
+
+    def test_gradient_checker_covers_cce_mse_and_bce_networks(self):
+        X = np.array([[0.2, -0.5], [0.4, 0.1]])
+
+        cce = self._categorical_model()
+        cce_report = check_gradients(cce, X, np.array([0, 1]))
+
+        mse = Model()
+        mse.add(DenseLayer(2, 2, seed=3))
+        mse.add(Tanh())
+        mse.set(loss=MeanSquaredError(), optimizer=SGD())
+        mse_report = check_gradients(mse, X, np.array([[0.1, -0.2], [0.3, 0.4]]))
+
+        bce = Model()
+        bce.add(DenseLayer(2, 1, seed=4))
+        bce.add(Sigmoid())
+        bce.set(loss=BinaryCrossEntropy(), optimizer=SGD())
+        bce_report = check_gradients(bce, X, np.array([[1.0], [0.0]]))
+
+        for report in (cce_report, mse_report, bce_report):
+            assert report["passed"], report
+            assert report["max_relative_error"] < 1e-5
 
 
 if __name__ == "__main__":

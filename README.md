@@ -1,4 +1,4 @@
-# VanillaNets v1.1.0
+# VanillaNets v1.2.0
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/downloads/)
 [![NumPy](https://img.shields.io/badge/dependency-numpy%201.23%2B-green)](https://numpy.org/)
@@ -27,8 +27,7 @@ Whether you're a student learning fundamentals, a researcher prototyping new ide
 
 ### Loss Functions
 * Binary Cross-Entropy (for binary classification)
-* Categorical Cross-Entropy (for multiclass classification) - accepts one-hot or integer labels
-* Sparse Categorical Cross-Entropy (alias of Categorical Cross-Entropy, for users who prefer explicit integer-label naming)
+* Categorical Cross-Entropy (for multiclass classification) - accepts sparse, one-hot, and soft targets
 * Mean Squared Error (for regression)
 
 ### Optimizers
@@ -45,9 +44,21 @@ Whether you're a student learning fundamentals, a researcher prototyping new ide
 * Training with `fit()` and optional validation data
 * Inference with `predict()`
 * Batch evaluation with `evaluate()`
+* Inspection with `trace()`, `per_sample_loss()`, and `summary()`
+* Safe NPZ/JSON model persistence with `save()` and `Model.load()`
+
+### Inspection and Training Controls
+* Per-parameter optimizer previews via `describe_step()`
+* `TrainingRecorder`, `LayerStats`, and `HealthCheck` callbacks
+* `EarlyStopping`, `LearningRateScheduler`, and `Checkpoint` callbacks
+* Numerical `check_gradients()` utility for verifying backpropagation
+
+`Model.load()` restores the saved architecture and parameter arrays, then creates
+a fresh optimizer. Optimizer moment/velocity state and training counters are not
+serialized, so a loaded model starts with empty optimizer state.
 
 ### Performance Optimizations
-* Fused Softmax + Categorical Cross-Entropy backward pass (faster training) - works for `CategoricalCrossEntropy` and `SparseCategoricalCrossEntropy` alike
+* Fused Softmax + Categorical Cross-Entropy backward pass (faster training), including sparse and soft categorical targets
 * Efficient NumPy vectorization throughout
 * Memory-conscious layer implementations
 
@@ -265,7 +276,7 @@ VanillaNets is built on the principle that **understanding requires transparency
 
 ## Project Status
 
-### v1.1.0 - Beta
+### v1.2.0 - Beta
 
 **Fully Implemented & Tested:**
 - ✓ Dense layer implementation with He, Xavier, normal, and uniform weight initialization

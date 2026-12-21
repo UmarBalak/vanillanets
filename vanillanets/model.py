@@ -1,12 +1,21 @@
+import json
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 
 from vanillanets._fused import _FusedSoftmaxCrossEntropy
-from vanillanets.activations import Softmax
+from vanillanets.activations import Linear, LeakyReLU, ReLU, Sigmoid, Softmax, Tanh
 from vanillanets.callbacks import History, TrainingContext, _PrintCallback
-from vanillanets.losses import CategoricalCrossEntropy
+from vanillanets.layers import DenseLayer
+from vanillanets.losses import (
+    BinaryCrossEntropy,
+    CategoricalCrossEntropy,
+    MeanSquaredError,
+)
+from vanillanets.metrics import Accuracy, F1Score, MAE, Precision, R2Score, Recall, RMSE
+from vanillanets.optimizers import Adam, SGD
 
 
 class Model:
@@ -123,6 +132,269 @@ class Model:
             layer.forward(layer_input)
             layer_input = layer.output
         return layer_input
+
+    def per_sample_loss(self, X, y):
+        """Return one scalar loss per sample without changing loss semantics.
+
+        Binary cross-entropy intentionally exposes its raw ``(n, k)`` losses;
+        this convenience method is the boundary at which those are averaged
+        across output columns.
+        """
+        sample_losses = self.loss.forward(self.predict(X), y)
+        if sample_losses.ndim > 1:
+            return np.mean(sample_losses, axis=-1)
+        return sample_losses.copy()
+
+    @staticmethod
+    def _copy_probe_value(value):
+        return None if value is None else np.array(value, copy=True)
+
+    def trace(self, X, y):
+        """Inspect a forward/backward probe without changing layer caches.
+
+        The returned arrays belong to the probe.  In particular, a subsequent
+        validation pass cannot overwrite the data exposed by this result.
+        Optimizer state and parameters are never changed.
+        """
+        if self.loss is None or self.optimizer is None:
+            raise ValueError("Configure loss and optimizer with Model.set() before trace().")
+
+        attrs = ("inputs", "output", "dinputs", "dweights", "dbiases")
+        missing = object()
+        cache_snapshot = [
+            {attr: getattr(layer, attr, missing) for attr in attrs}
+            for layer in self.layers
+        ]
+        previous_loss_dinputs = getattr(self.loss, "dinputs", missing)
+        previous_fused_dinputs = (
+            getattr(self.softmax_classifier_output, "dinputs", missing)
+            if self.softmax_classifier_output is not None
+            else missing
+        )
+
+        try:
+            output = self.predict(X)
+            raw_sample_losses = self.loss.forward(output, y)
+            sample_losses = (
+                np.mean(raw_sample_losses, axis=-1)
+                if raw_sample_losses.ndim > 1
+                else raw_sample_losses
+            )
+
+            fused_index = len(self.layers) - 1 if self.softmax_classifier_output else None
+            if self.softmax_classifier_output is not None:
+                self.softmax_classifier_output.backward(output, y)
+                grad_output = self.softmax_classifier_output.dinputs
+                layers_to_backprop = self.layers[:-1]
+            else:
+                self.loss.backward(output, y)
+                grad_output = self.loss.dinputs
+                layers_to_backprop = self.layers
+
+            for layer in reversed(layers_to_backprop):
+                layer.backward(grad_output)
+                grad_output = layer.dinputs
+
+            layer_records = []
+            update_preview = []
+            for index, layer in enumerate(self.layers):
+                is_fused = index == fused_index
+                layer_records.append(
+                    {
+                        "index": index,
+                        "layer": type(layer).__name__,
+                        "inputs": self._copy_probe_value(getattr(layer, "inputs", None)),
+                        "output": self._copy_probe_value(getattr(layer, "output", None)),
+                        "dweights": None
+                        if is_fused
+                        else self._copy_probe_value(getattr(layer, "dweights", None)),
+                        "dbiases": None
+                        if is_fused
+                        else self._copy_probe_value(getattr(layer, "dbiases", None)),
+                        "fused": is_fused,
+                    }
+                )
+                if hasattr(layer, "weights"):
+                    preview = self.optimizer.preview_update(layer)
+                    update_preview.append(
+                        {
+                            "index": index,
+                            "layer": type(layer).__name__,
+                            "weight_delta": np.array(preview["weight_delta"], copy=True),
+                            "bias_delta": np.array(preview["bias_delta"], copy=True),
+                        }
+                    )
+
+            return {
+                "loss": float(np.mean(sample_losses)),
+                "per_sample_loss": np.array(sample_losses, copy=True),
+                "layers": layer_records,
+                "optimizer_update": update_preview,
+            }
+        finally:
+            for layer, saved in zip(self.layers, cache_snapshot):
+                for attr, value in saved.items():
+                    if value is missing:
+                        if hasattr(layer, attr):
+                            delattr(layer, attr)
+                    else:
+                        setattr(layer, attr, value)
+            if previous_loss_dinputs is missing:
+                if hasattr(self.loss, "dinputs"):
+                    delattr(self.loss, "dinputs")
+            else:
+                self.loss.dinputs = previous_loss_dinputs
+            if self.softmax_classifier_output is not None:
+                if previous_fused_dinputs is missing:
+                    if hasattr(self.softmax_classifier_output, "dinputs"):
+                        delattr(self.softmax_classifier_output, "dinputs")
+                else:
+                    self.softmax_classifier_output.dinputs = previous_fused_dinputs
+
+    def snapshot(self):
+        """Copy each trainable layer's weights and biases.
+
+        Layer attributes themselves are live arrays; use this method when a
+        stable checkpoint is required.
+        """
+        return [
+            {"weights": layer.weights.copy(), "biases": layer.biases.copy()}
+            for layer in self.layers
+            if hasattr(layer, "weights")
+        ]
+
+    def summary(self):
+        """Return a compact textual description of the sequential architecture."""
+        lines = ["VanillaNets Model"]
+        total_parameters = 0
+        for index, layer in enumerate(self.layers):
+            if hasattr(layer, "weights"):
+                parameters = int(layer.weights.size + layer.biases.size)
+                total_parameters += parameters
+                shape = f"{layer.weights.shape[0]} -> {layer.weights.shape[1]}"
+                lines.append(f"{index}: {type(layer).__name__} ({shape}), params={parameters}")
+            else:
+                lines.append(f"{index}: {type(layer).__name__}")
+        lines.append(f"Total parameters: {total_parameters}")
+        return "\n".join(lines)
+
+    def _architecture(self):
+        if self.loss is None or self.optimizer is None:
+            raise ValueError("Configure loss and optimizer with Model.set() before save().")
+        layers = []
+        for layer in self.layers:
+            if isinstance(layer, DenseLayer):
+                layers.append(
+                    {
+                        "type": "DenseLayer",
+                        "n_inputs": int(layer.weights.shape[0]),
+                        "n_neurons": int(layer.weights.shape[1]),
+                    }
+                )
+            else:
+                layers.append({"type": type(layer).__name__})
+        optimizer_config = {
+            "type": type(self.optimizer).__name__,
+            "learning_rate": self.optimizer.learning_rate,
+            "decay": self.optimizer.decay,
+        }
+        if isinstance(self.optimizer, SGD):
+            optimizer_config["momentum"] = self.optimizer.momentum
+        elif isinstance(self.optimizer, Adam):
+            optimizer_config.update(
+                {
+                    "epsilon": self.optimizer.epsilon,
+                    "beta_1": self.optimizer.beta_1,
+                    "beta_2": self.optimizer.beta_2,
+                }
+            )
+        else:
+            raise ValueError("Only SGD and Adam can be serialized.")
+        return {
+            "format": 1,
+            "seed": self.seed,
+            "layers": layers,
+            "loss": type(self.loss).__name__,
+            "optimizer": optimizer_config,
+            "metrics": {name: type(metric).__name__ for name, metric in self.metrics.items()},
+        }
+
+    def save(self, path):
+        """Save JSON architecture and NPZ weights; optimizer state is not saved."""
+        archive_path = Path(path)
+        if archive_path.suffix != ".npz":
+            archive_path = archive_path.with_suffix(".npz")
+        arrays = {"architecture": json.dumps(self._architecture())}
+        for index, layer in enumerate(self.layers):
+            if hasattr(layer, "weights"):
+                arrays[f"layer_{index}_weights"] = layer.weights
+                arrays[f"layer_{index}_biases"] = layer.biases
+        np.savez(archive_path, **arrays)
+
+    @classmethod
+    def load(cls, path):
+        """Load an NPZ model archive with fresh (empty) optimizer state."""
+        archive_path = Path(path)
+        if archive_path.suffix != ".npz":
+            archive_path = archive_path.with_suffix(".npz")
+        activation_types = {
+            "Linear": Linear,
+            "ReLU": ReLU,
+            "LeakyReLU": LeakyReLU,
+            "Sigmoid": Sigmoid,
+            "Tanh": Tanh,
+            "Softmax": Softmax,
+        }
+        loss_types = {
+            "BinaryCrossEntropy": BinaryCrossEntropy,
+            "CategoricalCrossEntropy": CategoricalCrossEntropy,
+            "MeanSquaredError": MeanSquaredError,
+        }
+        metric_types = {
+            "Accuracy": Accuracy,
+            "Precision": Precision,
+            "Recall": Recall,
+            "F1Score": F1Score,
+            "R2Score": R2Score,
+            "MAE": MAE,
+            "RMSE": RMSE,
+        }
+        with np.load(archive_path, allow_pickle=False) as data:
+            architecture = json.loads(str(data["architecture"].item()))
+            if architecture.get("format") != 1:
+                raise ValueError("Unsupported VanillaNets model archive format.")
+            model = cls(seed=architecture.get("seed"))
+            for index, layer_config in enumerate(architecture["layers"]):
+                layer_type = layer_config["type"]
+                if layer_type == "DenseLayer":
+                    layer = DenseLayer(
+                        layer_config["n_inputs"], layer_config["n_neurons"], init="xavier"
+                    )
+                    layer.weights = data[f"layer_{index}_weights"].copy()
+                    layer.biases = data[f"layer_{index}_biases"].copy()
+                elif layer_type in activation_types:
+                    layer = activation_types[layer_type]()
+                else:
+                    raise ValueError(f"Unsupported layer type in archive: {layer_type!r}")
+                model.add(layer)
+            optimizer_config = dict(architecture["optimizer"])
+            optimizer_type = optimizer_config.pop("type")
+            if optimizer_type == "SGD":
+                optimizer = SGD(**optimizer_config)
+            elif optimizer_type == "Adam":
+                optimizer = Adam(**optimizer_config)
+            else:
+                raise ValueError(f"Unsupported optimizer type in archive: {optimizer_type!r}")
+            loss_type = architecture["loss"]
+            if loss_type not in loss_types:
+                raise ValueError(f"Unsupported loss type in archive: {loss_type!r}")
+            metrics = {}
+            for name, metric_type in architecture.get("metrics", {}).items():
+                if metric_type not in metric_types:
+                    raise ValueError(f"Unsupported metric type in archive: {metric_type!r}")
+                metrics[name] = metric_types[metric_type]()
+            model.set(loss=loss_types[loss_type](), optimizer=optimizer, metrics=metrics)
+        return model
 
     # Compute loss and all configured metrics for a given dataset
     # without performing any backward pass / parameter updates

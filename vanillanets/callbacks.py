@@ -157,3 +157,124 @@ class _PrintCallback(Callback):
                 line += f", {val_metric_str}"
 
         print(line)
+
+
+class EarlyStopping(Callback):
+    """Stop training when a monitored metric stops improving."""
+
+    def __init__(
+        self,
+        monitor: str = "val_loss",
+        patience: int = 5,
+        min_delta: float = 0.0,
+        mode: str = "auto",
+        restore_best_weights: bool = False,
+    ):
+        if mode not in ("auto", "min", "max"):
+            raise ValueError("mode must be 'auto', 'min', or 'max'")
+        self.monitor = monitor
+        self.patience = int(patience)
+        self.min_delta = float(min_delta)
+        self.mode = mode
+        self.restore_best_weights = restore_best_weights
+        self.needs_validation = monitor.startswith("val_")
+        self.best: Optional[float] = None
+        self.wait: int = 0
+        self.best_weights: Optional[List[Dict[str, Any]]] = None
+        self.stopped_epoch: Optional[int] = None
+
+    def _is_better(self, current: float, best: float) -> bool:
+        use_min = (
+            self.mode == "min"
+            if self.mode != "auto"
+            else ("loss" in self.monitor or "mae" in self.monitor or "rmse" in self.monitor)
+        )
+        if use_min:
+            return current < best - self.min_delta
+        return current > best + self.min_delta
+
+    def on_train_begin(self, ctx: TrainingContext):
+        self.best = None
+        self.wait = 0
+        self.best_weights = None
+        self.stopped_epoch = None
+
+    def on_epoch_end(self, ctx: TrainingContext):
+        current = ctx.logs.get(self.monitor)
+        if current is None:
+            return
+        current = float(current)
+        if self.best is None or self._is_better(current, self.best):
+            self.best = current
+            self.wait = 0
+            if self.restore_best_weights:
+                self.best_weights = ctx.model.snapshot()
+        else:
+            self.wait += 1
+            if self.wait >= self.patience:
+                self.stopped_epoch = ctx.epoch
+                ctx.stop_training = True
+                if self.restore_best_weights and self.best_weights is not None:
+                    trainable = [l for l in ctx.model.layers if hasattr(l, "weights")]
+                    for layer, saved in zip(trainable, self.best_weights):
+                        layer.weights = saved["weights"].copy()
+                        layer.biases = saved["biases"].copy()
+
+
+class LearningRateScheduler(Callback):
+    """Update optimizer learning rate at the beginning of each epoch."""
+
+    def __init__(self, schedule):
+        if not callable(schedule):
+            raise TypeError("schedule must be callable: (epoch, lr) -> new_lr")
+        self.schedule = schedule
+
+    def on_epoch_begin(self, ctx: TrainingContext):
+        opt = ctx.model.optimizer
+        new_lr = float(self.schedule(ctx.epoch, float(opt.learning_rate)))
+        opt.learning_rate = new_lr
+        opt.current_learning_rate = new_lr
+
+
+class Checkpoint(Callback):
+    """Save model checkpoints during training using ``model.save``."""
+
+    def __init__(
+        self,
+        path: str,
+        monitor: str = "val_loss",
+        save_best_only: bool = False,
+        mode: str = "auto",
+    ):
+        if mode not in ("auto", "min", "max"):
+            raise ValueError("mode must be 'auto', 'min', or 'max'")
+        self.path = str(path)
+        self.monitor = monitor
+        self.save_best_only = save_best_only
+        self.mode = mode
+        self.needs_validation = bool(save_best_only and monitor.startswith("val_"))
+        self.best: Optional[float] = None
+        self.saved_epochs: List[int] = []
+
+    def _is_better(self, current: float, best: float) -> bool:
+        use_min = (
+            self.mode == "min"
+            if self.mode != "auto"
+            else ("loss" in self.monitor or "mae" in self.monitor or "rmse" in self.monitor)
+        )
+        return current < best if use_min else current > best
+
+    def on_epoch_end(self, ctx: TrainingContext):
+        if not self.save_best_only:
+            ctx.model.save(self.path)
+            self.saved_epochs.append(ctx.epoch)
+            return
+
+        current = ctx.logs.get(self.monitor)
+        if current is None:
+            return
+        current = float(current)
+        if self.best is None or self._is_better(current, self.best):
+            self.best = current
+            ctx.model.save(self.path)
+            self.saved_epochs.append(ctx.epoch)

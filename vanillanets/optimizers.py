@@ -85,6 +85,79 @@ class SGD(_BaseOptimizer):
         layer.weights += weight_updates
         layer.biases += bias_updates
 
+    def preview_update(self, layer):
+        """Return the next parameter deltas without changing model state."""
+        if layer.dweights is None or layer.dbiases is None:
+            raise ValueError("layer gradients are None; run a backward pass first.")
+        lr = self._next_learning_rate()
+        if not self.momentum:
+            return {
+                "weight_delta": -lr * layer.dweights,
+                "bias_delta": -lr * layer.dbiases,
+            }
+
+        layer_state = self.state.get(layer)
+        weight_velocity = (
+            layer_state["weight_velocity"] if layer_state is not None else 0.0
+        )
+        bias_velocity = (
+            layer_state["bias_velocity"] if layer_state is not None else 0.0
+        )
+        return {
+            "weight_delta": self.momentum * weight_velocity - lr * layer.dweights,
+            "bias_delta": self.momentum * bias_velocity - lr * layer.dbiases,
+        }
+
+    def _next_learning_rate(self):
+        return (
+            self.learning_rate * (1.0 / (1.0 + self.decay * self.iterations))
+            if self.decay
+            else self.current_learning_rate
+        )
+
+    def describe_step(self, layer, index):
+        """Return a non-mutating preview of the next weight update at ``index``."""
+        if layer.dweights is None:
+            raise ValueError("layer.dweights is None; run a backward pass first.")
+        row, col = index
+        weight = float(layer.weights[row, col])
+        gradient = float(layer.dweights[row, col])
+        lr = float(self._next_learning_rate())
+        if self.momentum:
+            layer_state = self.state.get(layer)
+            v_prev = float(layer_state["weight_velocity"][row, col]) if layer_state is not None else 0.0
+            new_v = self.preview_update(layer)["weight_delta"][row, col]
+            delta = new_v
+            return {
+                "weight": weight,
+                "gradient": gradient,
+                "lr": lr,
+                "v_prev": v_prev,
+                "v": new_v,
+                "new_v": new_v,
+                "delta": delta,
+                "new_weight": weight + delta,
+                "formula": "v = momentum * v_prev - lr * grad; w_new = w + v",
+                "summary": (
+                    f"w[{row},{col}]: {weight:.6g} + ({self.momentum} * {v_prev:.6g} "
+                    f"- {lr:.6g} * {gradient:.6g}) = {weight + delta:.6g}"
+                ),
+            }
+
+        delta = -lr * gradient
+        return {
+            "weight": weight,
+            "gradient": gradient,
+            "lr": lr,
+            "delta": delta,
+            "new_weight": weight + delta,
+            "formula": "w_new = w - lr * grad",
+            "summary": (
+                f"w[{row},{col}]: {weight:.6g} - {lr:.6g} * {gradient:.6g} "
+                f"= {weight + delta:.6g}"
+            ),
+        }
+
 
 class Adam(_BaseOptimizer):
     """Adaptive Moment Estimation optimizer with per-layer moment state."""
@@ -152,36 +225,78 @@ class Adam(_BaseOptimizer):
             / (np.sqrt(bias_v_hat) + self.epsilon)
         )
 
-
-class Optimizer_SGD(SGD):
-    """Deprecated alias for :class:`SGD` (removed in v1.2.0)."""
-
-    def __init__(self, learning_rate=0.01, decay=0.0, momentum=0.0):
-        warnings.warn(
-            "Optimizer_SGD is deprecated and will be removed in v1.2.0; "
-            "use SGD instead.",
-            DeprecationWarning,
-            stacklevel=2,
+    def _next_learning_rate(self):
+        return (
+            self.learning_rate * (1.0 / (1.0 + self.decay * self.iterations))
+            if self.decay
+            else self.current_learning_rate
         )
-        super().__init__(learning_rate=learning_rate, decay=decay, momentum=momentum)
 
+    def preview_update(self, layer):
+        """Return the next Adam parameter deltas without changing state."""
+        if layer.dweights is None or layer.dbiases is None:
+            raise ValueError("layer gradients are None; run a backward pass first.")
+        layer_state = self.state.get(layer)
+        if layer_state is None:
+            weight_m_prev = bias_m_prev = weight_v_prev = bias_v_prev = 0.0
+        else:
+            weight_m_prev = layer_state["weight_first_moment"]
+            bias_m_prev = layer_state["bias_first_moment"]
+            weight_v_prev = layer_state["weight_second_moment"]
+            bias_v_prev = layer_state["bias_second_moment"]
 
-class Optimizer_Adam(Adam):
-    """Deprecated alias for :class:`Adam` (removed in v1.2.0)."""
+        t = self.iterations + 1
+        weight_m = self.beta_1 * weight_m_prev + (1 - self.beta_1) * layer.dweights
+        bias_m = self.beta_1 * bias_m_prev + (1 - self.beta_1) * layer.dbiases
+        weight_v = self.beta_2 * weight_v_prev + (1 - self.beta_2) * (layer.dweights ** 2)
+        bias_v = self.beta_2 * bias_v_prev + (1 - self.beta_2) * (layer.dbiases ** 2)
+        weight_m_hat = weight_m / (1 - self.beta_1 ** t)
+        bias_m_hat = bias_m / (1 - self.beta_1 ** t)
+        weight_v_hat = weight_v / (1 - self.beta_2 ** t)
+        bias_v_hat = bias_v / (1 - self.beta_2 ** t)
+        lr = self._next_learning_rate()
+        return {
+            "weight_delta": -lr * weight_m_hat / (np.sqrt(weight_v_hat) + self.epsilon),
+            "bias_delta": -lr * bias_m_hat / (np.sqrt(bias_v_hat) + self.epsilon),
+        }
 
-    def __init__(
-        self, learning_rate=0.001, decay=0.0, epsilon=1e-7, beta_1=0.9, beta_2=0.999
-    ):
-        warnings.warn(
-            "Optimizer_Adam is deprecated and will be removed in v1.2.0; "
-            "use Adam instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        super().__init__(
-            learning_rate=learning_rate,
-            decay=decay,
-            epsilon=epsilon,
-            beta_1=beta_1,
-            beta_2=beta_2,
-        )
+    def describe_step(self, layer, index):
+        """Return a non-mutating preview of the next Adam weight update at ``index``."""
+        if layer.dweights is None:
+            raise ValueError("layer.dweights is None; run a backward pass first.")
+        row, col = index
+        weight = float(layer.weights[row, col])
+        gradient = float(layer.dweights[row, col])
+        lr = float(self._next_learning_rate())
+        layer_state = self.state.get(layer)
+        m_prev = float(layer_state["weight_first_moment"][row, col]) if layer_state is not None else 0.0
+        v_prev = float(layer_state["weight_second_moment"][row, col]) if layer_state is not None else 0.0
+
+        t = self.iterations + 1
+        m = self.beta_1 * m_prev + (1 - self.beta_1) * gradient
+        v = self.beta_2 * v_prev + (1 - self.beta_2) * (gradient ** 2)
+        m_hat = m / (1 - self.beta_1 ** t)
+        v_hat = v / (1 - self.beta_2 ** t)
+        delta = self.preview_update(layer)["weight_delta"][row, col]
+
+        return {
+            "weight": weight,
+            "gradient": gradient,
+            "lr": lr,
+            "step": t,
+            "m": m,
+            "v": v,
+            "m_hat": m_hat,
+            "v_hat": v_hat,
+            "delta": delta,
+            "new_weight": weight + delta,
+            "formula": (
+                "m = b1*m_prev + (1-b1)*g; v = b2*v_prev + (1-b2)*g^2; "
+                "m_hat = m/(1-b1^t); v_hat = v/(1-b2^t); "
+                "w_new = w - lr * m_hat / (sqrt(v_hat) + eps)"
+            ),
+            "summary": (
+                f"w[{row},{col}] (t={t}): m_hat={m_hat:.6g}, v_hat={v_hat:.6g}, "
+                f"delta={delta:.6g} -> {weight + delta:.6g}"
+            ),
+        }

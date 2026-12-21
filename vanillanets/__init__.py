@@ -35,7 +35,6 @@ Example Usage:
 """
 
 from importlib.metadata import PackageNotFoundError, version as _package_version
-import warnings
 
 try:
     __version__ = _package_version("vanillanets")
@@ -48,7 +47,16 @@ __license__ = "MIT"
 # Core model and layer
 from .model import Model
 from .layers import DenseLayer
-from .callbacks import Callback, History, TrainingContext
+from .callbacks import (
+    Callback,
+    Checkpoint,
+    EarlyStopping,
+    History,
+    LearningRateScheduler,
+    TrainingContext,
+)
+from .monitors import HealthCheck, LayerStats, TrainingRecorder
+from .testing import check_gradients
 
 # Activation functions
 from .activations import (
@@ -64,12 +72,11 @@ from .activations import (
 from .losses import (
     BinaryCrossEntropy,
     CategoricalCrossEntropy,
-    SparseCategoricalCrossEntropy,
     MeanSquaredError,
 )
 
 # Optimizers
-from .optimizers import SGD, Adam, Optimizer_SGD, Optimizer_Adam
+from .optimizers import SGD, Adam
 
 # Metrics
 from .metrics import (
@@ -90,6 +97,13 @@ __all__ = [
     "Callback",
     "History",
     "TrainingContext",
+    "EarlyStopping",
+    "LearningRateScheduler",
+    "Checkpoint",
+    "TrainingRecorder",
+    "LayerStats",
+    "HealthCheck",
+    "check_gradients",
     # Activations
     "Linear",
     "ReLU",
@@ -100,13 +114,10 @@ __all__ = [
     # Losses
     "BinaryCrossEntropy",
     "CategoricalCrossEntropy",
-    "SparseCategoricalCrossEntropy",
     "MeanSquaredError",
     # Optimizers
     "SGD",
     "Adam",
-    "Optimizer_SGD",
-    "Optimizer_Adam",
     # Metrics
     "Accuracy",
     "Precision",
@@ -117,17 +128,3 @@ __all__ = [
     "MAE",
     "RMSE",
 ]
-
-
-def __getattr__(name):
-    if name == "Accuracy_Legacy":
-        warnings.warn(
-            "Accuracy_Legacy is deprecated and will be removed in v1.2.0; "
-            "use vanillanets.Accuracy instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        from .accuracy import Accuracy as legacy_accuracy
-
-        return legacy_accuracy
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
