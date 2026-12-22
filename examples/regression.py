@@ -1,53 +1,62 @@
+"""Regression with live batch metrics and low-overhead health sampling."""
+
 import numpy as np
 from sklearn.datasets import fetch_california_housing
-from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
-from vanillanets.layers import DenseLayer
-from vanillanets.activations import ReLU, Linear
-from vanillanets.losses import MeanSquaredError
-from vanillanets.optimizers import Optimizer_Adam
-from vanillanets.model import Model
-from vanillanets.metrics import R2Score, MAE, RMSE
+from vanillanets import (
+    Adam,
+    DenseLayer,
+    HealthCheck,
+    Linear,
+    LiveMonitor,
+    MAE,
+    MeanSquaredError,
+    Model,
+    R2Score,
+    ReLU,
+    RMSE,
+)
 
-# 1. Load and prepare the data
 X, y = fetch_california_housing(return_X_y=True)
-y = y.reshape(-1, 1)  # Ensure target is a column vector
-
-# For a pure NumPy library, 20,640 samples in one massive matrix multiplication is heavy.
-# We will grab a random subset of 15,000 samples to keep training fast.
-indices = np.random.choice(len(X), 15000, replace=False)
+y = y.reshape(-1, 1)
+rng = np.random.default_rng(42)
+indices = rng.choice(len(X), 15_000, replace=False)
 X, y = X[indices], y[indices]
+X = StandardScaler().fit_transform(X)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42
+)
 
-# Scale the features
-scaler = StandardScaler()
-X = scaler.fit_transform(X)
-
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-# 2. Build the Model
-model = Model()
-model.add(DenseLayer(8, 64))  # 8 input features
+model = Model(seed=42)
+model.add(DenseLayer(8, 64, init="he", seed=1))
 model.add(ReLU())
-model.add(DenseLayer(64, 64))
+model.add(DenseLayer(64, 64, init="he", seed=2))
 model.add(ReLU())
-model.add(DenseLayer(64, 1))  # 1 price output
+model.add(DenseLayer(64, 1, init="xavier", seed=3))
 model.add(Linear())
-
-# 3. Compile and Train
 model.set(
     loss=MeanSquaredError(),
-    optimizer=Optimizer_Adam(learning_rate=0.01, decay=1e-3),
-    metrics=[R2Score(), MAE(), RMSE()]
+    optimizer=Adam(learning_rate=0.01, decay=1e-3),
+    metrics={"r2": R2Score(), "mae": MAE(), "rmse": RMSE()},
 )
-model.finalize()
 
-print("Training on California Housing Subset...")
-model.fit(X_train, y_train, epochs=100, print_every=10,
-          validation_data=(X_test, y_test))
+model.fit(
+    X_train,
+    y_train,
+    epochs=40,
+    batch_size=128,
+    shuffle=True,
+    print_every=0,
+    validation_data=(X_test, y_test),
+    callbacks=[
+        LiveMonitor.from_config(),
+        HealthCheck(every=100, action="record"),
+    ],
+)
 
-print("\nFinal test set performance:")
 test_loss, test_metrics = model.evaluate(X_test, y_test)
-print(f"loss: {test_loss:.3f}")
+print(f"\nTest loss: {test_loss:.4f}")
 for name, value in test_metrics.items():
-    print(f"{name}: {value:.3f}")
+    print(f"{name}: {value:.4f}")

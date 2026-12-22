@@ -534,7 +534,15 @@ class Model:
             "has_validation": validation_data is not None,
         }
         history = History(metric_names=list(self.metrics.keys()), config=config)
-        ctx = TrainingContext(model=self, epoch=self.epoch, step=self.step)
+        ctx = TrainingContext(
+            model=self,
+            epoch=self.epoch,
+            step=self.step,
+            total_epochs=self.epoch + int(epochs),
+            total_steps=int(
+                epochs * np.ceil(n_samples / effective_batch_size)
+            ),
+        )
 
         metric_names = tuple(self.metrics.keys())
         t0 = time.perf_counter()
@@ -548,6 +556,10 @@ class Model:
                     self.epoch += 1
                     ctx.epoch = self.epoch
                     ctx.batch = None
+                    ctx.batch_index = 0
+                    ctx.batches_per_epoch = int(
+                        np.ceil(n_samples / effective_batch_size)
+                    )
                     ctx.logs = {}
 
                     for cb in all_callbacks:
@@ -571,6 +583,7 @@ class Model:
                         if step_callbacks:
                             ctx.step = self.step
                             ctx.batch = (X_epoch, y_epoch)
+                            ctx.batch_index = 1
                             ctx.logs = {}
 
                         step_loss, step_metrics, last_lr = self._run_step(
@@ -584,7 +597,9 @@ class Model:
                         total_samples = 0
                         loss_sum = 0.0
                         metric_sums = {name: 0.0 for name in metric_names}
-                        for start in range(0, n_samples, effective_batch_size):
+                        for batch_index, start in enumerate(
+                            range(0, n_samples, effective_batch_size), start=1
+                        ):
                             end = min(start + effective_batch_size, n_samples)
                             X_batch = X_epoch[start:end]
                             y_batch = y_epoch[start:end]
@@ -594,6 +609,7 @@ class Model:
                             if step_callbacks:
                                 ctx.step = self.step
                                 ctx.batch = (X_batch, y_batch)
+                                ctx.batch_index = batch_index
                                 ctx.logs = {}
 
                             step_loss, step_metrics, last_lr = self._run_step(

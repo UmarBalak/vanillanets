@@ -7,6 +7,14 @@
 
 **A transparent, NumPy-only neural network library designed for learning and experimentation.**
 
+Documentation:
+
+- [User lifecycle](docs/lifecycle.md)
+- [Author and maintainer lifecycle](docs/author-lifecycle.md)
+
+**Shell convention:** command blocks are **PowerShell** unless explicitly
+labeled **CMD**. This README currently contains no CMD-specific commands.
+
 VanillaNets is a from-scratch implementation of core neural network components using only Python and NumPy. Every component is written explicitly with clarity prioritized over convenience, making the entire system transparent, easy to inspect, and perfect for understanding how neural networks operate under the hood.
 
 Whether you're a student learning fundamentals, a researcher prototyping new ideas, or an educator building curriculum, VanillaNets provides a crystal-clear window into neural network mechanics without framework abstractions.
@@ -57,10 +65,82 @@ Whether you're a student learning fundamentals, a researcher prototyping new ide
 a fresh optimizer. Optimizer moment/velocity state and training counters are not
 serialized, so a loaded model starts with empty optimizer state.
 
-### Views and Optional Plots
-* ANSI `ConsoleMonitor` callback for compact terminal progress
-* Local-only `Dashboard` with live Server-Sent Events and standalone `run.html` replay exports
-* Optional matplotlib helpers: `plot_history`, `plot_weights`, and `plot_decision_boundary`
+### Configurable CLI Monitoring
+* `ConsoleMonitor` for scrollable terminal summaries
+* `LiveMonitor` for a configurable Rich terminal panel with a lightweight fallback
+* Scope controls for epochs, batches, and sampled steps
+* Detail levels (`minimal`, `normal`, `detailed`, `debug`) and concept focus
+* Automatically generated per-user and project TOML configs
+
+Use sampled deep diagnostics to avoid copying or scanning large arrays every batch:
+
+```python
+callbacks = [
+    ConsoleMonitor(every=10),            # one durable, scrollable terminal line every ten epochs
+    LayerStats(every=100, track_update_ratio=False),
+    HealthCheck(every=100, action="record"),
+]
+```
+
+Create the per-user and project monitoring configs:
+
+```powershell
+uv run python -m vanillanets monitor init
+uv run python -m vanillanets monitor show
+uv run python -m vanillanets monitor validate
+```
+
+The user config is stored in the platform config directory. The first
+`LiveMonitor` use also creates `.vanillanets.toml` in the current project,
+so users do not need to create project config manually. The
+`monitor.bootstrap.auto_init` setting controls this behavior; a Python
+`LiveMonitor(auto_init=...)` argument overrides it. Config precedence is
+built-in defaults, per-user config, project config, environment variables,
+then Python API overrides.
+
+`.vanillanets.toml` is generated local configuration and is ignored by Git.
+The shipped `vanillanets/monitoring/default.toml` remains the built-in
+template.
+
+```toml
+[monitor]
+profile = "balanced"
+refresh_per_second = 20
+
+[monitor.scope]
+epochs = true
+batches = true
+steps = true
+
+[monitor.detail]
+level = "normal"
+metrics = "all"
+loss_history = true
+learning_rate = true
+eta = true
+health = true
+
+[monitor.focus]
+concepts = ["loss", "optimization", "metrics", "validation", "health"]
+metrics = []
+
+[monitor.sampling]
+every = 5
+history_size = 80
+
+[monitor.bootstrap]
+auto_init = true
+```
+
+Use the same configuration from Python:
+
+```python
+monitor = LiveMonitor.from_config(
+    profile="detailed",
+    focus=["loss", "optimization"],
+    every=5,
+)
+```
 
 ### Performance Optimizations
 * Fused Softmax + Categorical Cross-Entropy backward pass (faster training), including sparse and soft categorical targets
@@ -75,21 +155,21 @@ serialized, so a loaded model starts with empty optimizer state.
 
 Install directly from PyPI:
 
-```bash
+```powershell
 pip install vanillanets
 ```
 
-For matplotlib-based plot helpers:
+For the Rich live terminal interface:
 
-```bash
-pip install "vanillanets[plots]"
+```powershell
+pip install "vanillanets[monitor]"
 ```
 
 ### From Source
 
 Clone the repository and install in development mode:
 
-```bash
+```powershell
 git clone https://github.com/UmarBalak/vanillanets.git
 cd vanillanets
 pip install -e .
@@ -97,7 +177,7 @@ pip install -e .
 
 Or install with development dependencies:
 
-```bash
+```powershell
 pip install -e ".[dev]"
 ```
 
@@ -227,7 +307,7 @@ Full working examples included:
 * `regression.py` - California housing price prediction
 
 Run any example:
-```bash
+```powershell
 python binary_classification.py
 python multiclass_classification.py
 python regression.py
@@ -239,14 +319,14 @@ python regression.py
 
 Run the comprehensive test suite (requires pytest):
 
-```bash
+```powershell
 pip install pytest
 pytest tests/ -v
 ```
 
 Or run tests with coverage:
 
-```bash
+```powershell
 pip install pytest pytest-cov
 pytest tests/ -v --cov=vanillanets
 ```
@@ -291,11 +371,10 @@ VanillaNets is built on the principle that **understanding requires transparency
 
 **Fully Implemented & Tested:**
 
-* ANSI `ConsoleMonitor` and local-only SSE `Dashboard` views
-* Self-contained `run.html` replay exports
-* Optional matplotlib plots through `vanillanets[plots]`
+* ANSI `ConsoleMonitor` and optional Rich `LiveMonitor` terminal views
+* Configurable scope, detail, concept focus, profiles, and TOML bootstrap
 * Removal of the `activation=` constructor argument and legacy optimizer hooks
-* 124 regression and integration tests
+* 150 regression and integration tests
 
 ### Earlier capabilities
 

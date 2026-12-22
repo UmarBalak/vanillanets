@@ -1,4 +1,5 @@
 test.py
+docs/author-lifecycle.md
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -145,6 +146,10 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+
+# VanillaNets project monitoring config
+# Generated on first LiveMonitor use; keep local preferences out of Git.
+.vanillanets.toml
 
 # Spyder project settings
 .spyderproject

@@ -94,19 +94,35 @@ class TrainingRecorder(Callback):
 
 
 class LayerStats(Callback):
-    """Track per-layer parameter, gradient, and activation statistics."""
+    """Track sampled per-layer parameter, gradient, and activation statistics.
 
-    def __init__(self, saturation_margin: float = 0.05):
+    ``track_update_ratio`` copies trainable weights before an update. Disable
+    it for lower overhead when that ratio is not needed.
+    """
+
+    def __init__(
+        self,
+        saturation_margin: float = 0.05,
+        *,
+        every: int = 1,
+        track_update_ratio: bool = True,
+    ):
+        if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+            raise ValueError("every must be a positive integer")
         self.saturation_margin = float(saturation_margin)
+        self.every = every
+        self.track_update_ratio = bool(track_update_ratio)
         self.records: List[Dict[str, Any]] = []
         self._activation_cache: Dict[int, Dict[str, Any]] = {}
         self._weights_before: Dict[int, np.ndarray] = {}
 
     def on_forward_end(self, ctx: TrainingContext):
+        if ctx.step % self.every:
+            return
         self._activation_cache = {}
         self._weights_before = {}
         for idx, layer in enumerate(ctx.model.layers):
-            if hasattr(layer, "weights"):
+            if self.track_update_ratio and hasattr(layer, "weights"):
                 self._weights_before[idx] = layer.weights.copy()
 
             out = getattr(layer, "output", None)
@@ -129,6 +145,8 @@ class LayerStats(Callback):
             self._activation_cache[idx] = stats
 
     def on_update_end(self, ctx: TrainingContext):
+        if ctx.step % self.every:
+            return
         step_layers: Dict[str, Dict[str, Any]] = {}
         for idx, layer in enumerate(ctx.model.layers):
             entry: Dict[str, Any] = {
@@ -171,7 +189,12 @@ class LayerStats(Callback):
 
 
 class HealthCheck(Callback):
-    """Detect training anomalies and either warn or stop training."""
+    """Detect sampled training anomalies and warn, record, or stop.
+
+    ``action='record'`` is intended for loggers and terminal monitoring: issues
+    are attached to the current callback context without writing noisy warnings
+    to the terminal.
+    """
 
     def __init__(
         self,
@@ -180,44 +203,52 @@ class HealthCheck(Callback):
         vanishing_grad_norm: float = 1e-8,
         dead_relu_threshold: float = 0.9,
         spike_factor: float = 5.0,
+        spike_min_loss: float = 1e-3,
         stall_patience: int = 20,
         stall_min_delta: float = 1e-6,
+        every: int = 1,
     ):
-        if action not in ("warn", "stop"):
-            raise ValueError("action must be 'warn' or 'stop'")
+        if action not in ("warn", "record", "stop"):
+            raise ValueError("action must be 'warn', 'record', or 'stop'")
+        if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+            raise ValueError("every must be a positive integer")
         self.action = action
         self.exploding_grad_norm = float(exploding_grad_norm)
         self.vanishing_grad_norm = float(vanishing_grad_norm)
         self.dead_relu_threshold = float(dead_relu_threshold)
         self.spike_factor = float(spike_factor)
+        self.spike_min_loss = float(spike_min_loss)
         self.stall_patience = int(stall_patience)
         self.stall_min_delta = float(stall_min_delta)
+        self.every = every
         self.issues: List[Dict[str, Any]] = []
         self._best_loss: Optional[float] = None
         self._stall_steps: int = 0
         self._prev_loss: Optional[float] = None
 
     def _report(self, ctx: TrainingContext, kind: str, message: str):
-        self.issues.append(
-            {
-                "epoch": int(ctx.epoch),
-                "step": int(ctx.step),
-                "kind": kind,
-                "message": message,
-            }
-        )
+        issue = {
+            "epoch": int(ctx.epoch),
+            "step": int(ctx.step),
+            "kind": kind,
+            "message": message,
+        }
+        self.issues.append(issue)
+        ctx.logs.setdefault("health", []).append(issue)
         if self.action == "warn":
             warnings.warn(f"HealthCheck [{kind}]: {message}", RuntimeWarning, stacklevel=3)
-        else:
+        elif self.action == "stop":
             ctx.stop_training = True
 
     def on_backward_end(self, ctx: TrainingContext):
+        if ctx.step % self.every:
+            return
         loss = ctx.logs.get("loss")
         if loss is not None:
             if not np.isfinite(loss):
                 self._report(ctx, "nan_or_inf", f"Non-finite loss {loss} at step {ctx.step}")
                 return
-            if self._prev_loss is not None and self._prev_loss > 0:
+            if self._prev_loss is not None and self._prev_loss >= self.spike_min_loss:
                 if loss > self._prev_loss * self.spike_factor:
                     self._report(
                         ctx,

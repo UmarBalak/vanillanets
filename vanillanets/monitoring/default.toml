@@ -1,0 +1,30 @@
+# VanillaNets CLI monitoring configuration.
+# This file is copied to your per-user config by `python -m vanillanets monitor init`.
+
+[monitor]
+profile = "balanced"
+refresh_per_second = 20
+
+[monitor.scope]
+epochs = true
+batches = true
+steps = true
+
+[monitor.detail]
+level = "normal"
+metrics = "all"
+loss_history = true
+learning_rate = true
+eta = true
+health = true
+
+[monitor.focus]
+concepts = ["loss", "optimization", "metrics", "validation", "health"]
+metrics = []
+
+[monitor.sampling]
+every = 5
+history_size = 80
+
+[monitor.bootstrap]
+auto_init = true

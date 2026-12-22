@@ -12,6 +12,10 @@ class TrainingContext:
     epoch: int = 0
     step: int = 0
     batch: Optional[Tuple[Any, Any]] = None
+    batch_index: int = 0
+    batches_per_epoch: int = 0
+    total_epochs: int = 0
+    total_steps: int = 0
     logs: Dict[str, Any] = field(default_factory=dict)
     stop_training: bool = False
 

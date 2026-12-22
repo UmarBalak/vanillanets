@@ -3,6 +3,9 @@ include README.md
 include LICENSE
 include MANIFEST.in
 
+# Include lifecycle and other project documentation
+recursive-include docs *.md
+
 # Include examples (for reference, not installed)
 recursive-include examples *.py
 

@@ -19,7 +19,6 @@ Run with:
 import inspect
 import io
 import json
-from urllib.request import urlopen
 import warnings
 
 import numpy as np
@@ -40,7 +39,7 @@ from vanillanets.layers import DenseLayer
 from vanillanets.monitors import HealthCheck, LayerStats, TrainingRecorder
 from vanillanets.optimizers import SGD, Adam
 from vanillanets.testing import check_gradients
-from vanillanets.views import ConsoleMonitor, Dashboard
+from vanillanets.views import ConsoleMonitor, LiveMonitor
 from vanillanets.metrics import (
     Accuracy as MAccuracy,
     Precision,
@@ -1247,8 +1246,9 @@ class TestPR03DeprecationsAndMetadata:
         assert '"Programming Language :: Python :: 3.13"' in pyproject_text
         assert '"Programming Language :: Python :: 3.8"' not in pyproject_text
         assert 'Documentation = "https://vanillanets.cohernt.xyz"' in pyproject_text
-        assert 'examples = [' in pyproject_text and '"scikit-learn"' in pyproject_text
-        assert 'plots = [' in pyproject_text and '"matplotlib>=3.5"' in pyproject_text
+        assert "examples = [" not in pyproject_text
+        assert "plots = [" not in pyproject_text
+        assert 'monitor = [' in pyproject_text and '"rich>=13"' in pyproject_text
         assert "py.typed" not in pyproject_text
 
 
@@ -1426,6 +1426,26 @@ class TestPhase1TrainingLoop:
             + ["epoch_end"]
         )
         assert names == ["train_begin"] + expected_epoch * 2 + ["train_end"]
+
+    def test_callback_context_reports_total_steps(self):
+        total_steps = []
+
+        class Recorder(Callback):
+            def on_train_begin(self, ctx):
+                total_steps.append(ctx.total_steps)
+
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(10, 2))
+        y = rng.integers(0, 2, size=(10, 1)).astype(float)
+
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD(), metrics=[MAccuracy()])
+
+        model.fit(X, y, epochs=2, batch_size=4, print_every=0, callbacks=[Recorder()])
+
+        assert total_steps == [6]
 
     def test_validation_frequency_and_needs_validation(self):
         rng = np.random.default_rng(0)
@@ -1665,44 +1685,95 @@ class TestPhase3Views:
         assert "epoch 2" in text and "loss=0.80000" in text
         assert "\033" not in text
 
-    def test_dashboard_is_local_serves_inline_page_and_exports_replay(self, tmp_path):
-        with pytest.raises(ValueError, match="127.0.0.1"):
-            Dashboard(host="0.0.0.0")
-
-        dashboard = Dashboard()
-        try:
-            url = dashboard.start()
-            with urlopen(url, timeout=2) as response:
-                page = response.read().decode("utf-8")
-            assert "EventSource" in page and "<svg" in page
-
-            dashboard.publish({"epoch": 1, "logs": {"loss": np.float64(0.25)}})
-            with urlopen(f"{url}/events", timeout=2) as response:
-                assert response.readline() == b": connected\n"
-                assert response.readline() == b"\n"
-                assert b'"epoch":1' in response.readline()
-            dashboard.publish({"non_finite": float("nan")})
-            assert dashboard.events[-1]["non_finite"] is None
-            replay_path = dashboard.save_run(tmp_path / "run")
-            replay = replay_path.read_text(encoding="utf-8")
-            assert replay_path.name == "run.html"
-            assert "0.25" in replay and "EventSource(null)" not in replay
-        finally:
-            dashboard.close()
-
-    def test_dashboard_callback_records_epoch_events(self):
-        dashboard = Dashboard()
+    def test_live_monitor_tracks_scalar_batch_events_with_batch_progress(self):
+        output = io.StringIO()
+        monitor = LiveMonitor(
+            every=1,
+            refresh_per_second=100,
+            history_size=2,
+            stream=output,
+            source="none",
+            env=False,
+            auto_init=False,
+        )
         model = self._model()
+        X = np.array([[0.1, 0.2], [0.2, 0.3], [-0.1, 0.4], [0.4, -0.2]])
+        y = np.array([[1.0], [0.0], [1.0], [0.0]])
+
+        model.fit(X, y, epochs=1, batch_size=2, print_every=0, callbacks=[monitor])
+
+        assert len(monitor.events) == 2
+        assert monitor.events[-1]["batch"] == 2
+        assert monitor.events[-1]["batches"] == 2
+        assert "loss" in monitor.events[-1]["logs"]
+        assert len(monitor.losses) == 2
+
+    def test_live_monitor_rich_render_has_progress_and_loss_trend(self):
+        pytest.importorskip("rich")
+        from rich.console import Console
+
+        model = self._model()
+        ctx = TrainingContext(
+            model=model,
+            epoch=3,
+            step=277,
+            total_epochs=40,
+            logs={"loss": 0.42, "lr": 0.001, "r2": 0.86},
+        )
+        monitor = LiveMonitor(
+            refresh_per_second=20,
+            source="none",
+            env=False,
+            auto_init=False,
+        )
+        monitor.on_train_begin(ctx)
+        monitor._trend.append(0.7)
+        monitor._trend.append(0.55)
+        monitor._trend.append(0.42)
         try:
-            ctx = TrainingContext(model=model, epoch=3, step=8, logs={"loss": 0.3})
-            dashboard.on_train_begin(ctx)
-            dashboard.on_epoch_end(ctx)
-            dashboard.on_train_end(ctx)
-            assert dashboard.url is not None
-            assert dashboard.events[0]["epoch"] == 3
-            assert dashboard.events[-1]["event"] == "train_end"
+            event = {
+                "epoch": 3,
+                "batch": 5,
+                "batches": 94,
+                "step": 277,
+                "logs": ctx.logs,
+            }
+            output = io.StringIO()
+            Console(file=output, force_terminal=True, width=100).print(
+                monitor._render_rich(event, ctx)
+            )
+            rendered = output.getvalue()
+            assert "Epoch" in rendered
+            assert "Batch" in rendered
+            assert "Loss trend" in rendered
+            assert "r2=0.8600" in rendered
         finally:
-            dashboard.close()
+            monitor.on_train_end(ctx)
+
+    def test_layer_stats_can_be_sampled(self):
+        stats = LayerStats(every=2, track_update_ratio=False)
+        model = self._model()
+        X = np.array([[0.1, 0.2], [0.2, 0.3], [-0.1, 0.4], [0.4, -0.2]])
+        y = np.array([[1.0], [0.0], [1.0], [0.0]])
+        model.fit(
+            X,
+            y,
+            epochs=1,
+            batch_size=2,
+            print_every=0,
+            callbacks=[stats],
+        )
+        assert len(stats.records) == 1
+        assert stats._weights_before == {}
+
+    def test_health_record_mode_records_issue_without_terminal_warning(self):
+        model = self._model()
+        ctx = TrainingContext(model=model, epoch=1, step=4, logs={"loss": 2.0})
+        health = HealthCheck(action="record")
+        health._report(ctx, "loss_spike", "loss increased")
+
+        assert health.issues[0]["kind"] == "loss_spike"
+        assert health.issues[0]["message"] == "loss increased"
 
 
 if __name__ == "__main__":
