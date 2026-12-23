@@ -1,569 +1,565 @@
-"""Rich and fallback terminal renderers for monitor presentations."""
+"""Rich and plain-text renderers for the same monitor presentation."""
 
-import math
 import shutil
 import sys
-from math import ceil
-from typing import List, Optional, Tuple
+from enum import Enum
 
-from .presenters import MonitorPresentation
+from .presenters import MonitorPresentation, RunSummary, loss_chart
+from .trends import metric_plot
+from .dashboard import architecture
+from .keys import TerminalKeys
 
-_CRITICAL_HEALTH_KINDS = {
-    "nan",
-    "inf",
-    "non_finite",
-    "nonfinite",
-    "exploding_gradient",
-    "diverged",
-}
 
-_LABEL_WIDTH = 13  # matches "Learning rate"
-_COLUMN_GAP = 2    # Table.grid collapses horizontal padding to this exact width
+class InspectionAction(Enum):
+    NEXT = "next"
+    CONTINUE = "continue"
+    SKIP_REMAINING = "skip_remaining"
+
+
+def _interactive(stream):
+    return getattr(stream, "isatty", lambda: False)() and sys.stdin is not None and sys.stdin.isatty()
+
+
+def _read_action():
+    if sys.stdin.readline().strip().lower() == "s":
+        return InspectionAction.SKIP_REMAINING
+    return InspectionAction.CONTINUE
+
+
+def _inspection_sections(report, *, details=True):
+    """Display labels and rows shared by the terminal renderers."""
+    yield "title", f"Training step {report.step}"
+    sample = report.prediction
+    if sample:
+        yield "heading", (f"1  Predict   First example: predicted {sample.predicted}, target {sample.target}"
+                          f"  |  P(target) {sample.target_probability:.2%}")
+        yield "row", f"2  Loss      Sample cross-entropy {sample.sample_loss:.5g}  |  batch loss {report.loss:.5g}"
+    else:
+        yield "heading", f"1  Predict   First example, first output {report.output_value:.6g}"
+        yield "row", f"2  Loss      Batch loss {report.loss:.6g}"
+    w = report.weight
+    if w is None:
+        yield "row", "No finite matrix-weight gradient available"
+        return
+    scope = f"target column {w.target_column}" if w.target_column is not None else "weight matrix"
+    yield "row", f"3  Gradient  Layer {w.layer} weights[{w.coord[0]}, {w.coord[1]}]  batch gradient {w.gradient:+.7g}"
+    yield "row", f"             Largest absolute gradient in {scope}"
+    yield "heading", f"4  Update    {report.optimizer}"
+    if not details:
+        yield "row", f"   Weight {w.before:.6g} to {w.after:.6g}  (change {w.delta:+.5g})"
+        return
+    if w.moments:
+        m, v, eps = w.moments
+        yield "row", f"   Corrected moments  mean gradient {m:.6g}  mean squared gradient {v:.6g}"
+        yield "row", f"   {w.before:.6g} - {w.lr:.5g} * ({m:.6g}) / (sqrt({v:.6g}) + {eps:.4g}) ~= {w.after:.6g}"
+    elif w.lr is not None:
+        velocity = "" if w.momentum is None else f" + {w.momentum[0]:.5g} * ({w.momentum[1]:.6g})"
+        yield "row", f"   {w.before:.6g}{velocity} - {w.lr:.5g} * ({w.gradient:.6g}) ~= {w.after:.6g}"
+    yield "row", f"Before {w.before:.9g}  change {w.delta:+.9g}  after {w.after:.9g}"
 
 
 class RichTerminalRenderer:
-    """Render a monitor presentation using Rich's live display."""
+    """Update a compact Rich display on interactive streams."""
+
+    compact = False
 
     def __init__(self, stream=None):
         self.stream = stream
         self._live = None
-        self._epoch_progress = None
-        self._batch_progress = None
-        self._epoch_task = None
-        self._batch_task = None
-        self._total_steps = 0
-        self._last_batch_epoch: Optional[int] = None
+        self._console = None
         self._ascii_only = False
+        self._total_steps = 0
+        self._keys = TerminalKeys()
+        self.network = ""
 
     def start(self, ctx, config) -> bool:
-        self._total_steps = max(0, int(ctx.total_steps or 0))
-        self._last_batch_epoch = None
+        stream = self.stream if self.stream is not None else sys.stdout
+        if not getattr(stream, "isatty", lambda: False)():
+            return False
         try:
-            from rich.console import Console, Group
+            from rich.console import Console
             from rich.live import Live
-            from rich.progress import BarColumn, Progress, TextColumn
         except ImportError:
             return False
 
-        target_stream = self.stream if self.stream is not None else sys.stdout
-        _ensure_utf8_stream(target_stream)
-        console = Console(file=target_stream)
-        encoding = (console.encoding or "").lower().replace("-", "")
+        _ensure_utf8_stream(stream)
+        self._console = Console(file=stream)
+        encoding = (self._console.encoding or "").lower().replace("-", "")
         self._ascii_only = encoding not in ("utf8", "utf16", "utf32")
-
-        progress_columns = (
-            TextColumn("[bold cyan]{task.description:<5}"),
-            BarColumn(bar_width=None),
-            TextColumn("{task.fields[label]}"),
-        )
-        self._epoch_progress = Progress(
-            *progress_columns, expand=True, auto_refresh=False
-        )
-        self._batch_progress = Progress(
-            *progress_columns, expand=True, auto_refresh=False
-        )
-        total_epochs = max(1, int(ctx.total_epochs or 1))
-        batches = max(1, int(ctx.batches_per_epoch or 1))
-        self._epoch_task = self._epoch_progress.add_task(
-            "Epoch",
-            total=float(total_epochs),
-            completed=0.0,
-            label=f"0/{ctx.total_epochs}",
-        )
-        self._batch_task = self._batch_progress.add_task(
-            "Batch",
-            total=batches,
-            completed=0,
-            label=f"0/{batches}",
-        )
-
-        initial_renderables = []
-        if config.scope.epochs:
-            initial_renderables.append(self._epoch_progress)
-        if config.scope.batches and batches > 1:
-            initial_renderables.append(self._batch_progress)
-        initial_renderables.append("Preparing first training batch...")
-
+        self._total_steps = max(0, int(ctx.total_steps))
         self._live = Live(
-            Group(*initial_renderables),
+            "VanillaNets  Initializing",
             auto_refresh=False,
-            refresh_per_second=config.refresh_per_second,
-            transient=False,
-            console=console,
+            transient=True,
+            console=self._console,
+            redirect_stdout=False,
+            redirect_stderr=False,
         )
-        self._live.start()
+        self._live.start(refresh=True)
+        if hasattr(ctx, "model"):
+            self.network = architecture(ctx.model) + "   /   " + type(ctx.model.optimizer).__name__
+            if self._ascii_only:
+                self.network = self.network.replace("→", "->")
+        if self.stream is None:
+            self._keys.start()
         return True
 
-    def render(self, presentation: MonitorPresentation) -> None:
-        if self._live is None:
-            return
-        self._live.update(self.render_panel(presentation), refresh=True)
+    @property
+    def controls_active(self):
+        return self._keys.fd is not None
 
-    def render_panel(self, presentation: MonitorPresentation):
+    @property
+    def line_input(self):
+        return _interactive(self._console.file)
+
+    def poll_view(self):
+        key = self._keys.read()
+        return key if key in (" ", "n", "f", "b", "w", "g", "d") else ""
+
+    def navigate(self, report, current, view):
+        from rich.console import Group
+        from rich.live import Live
+        from rich.text import Text
+
+        self._live.stop()
+        try:
+            with self._console.screen(), Live(console=self._console, auto_refresh=False,
+                                               transient=True, redirect_stdout=False,
+                                               redirect_stderr=False) as page:
+                while True:
+                    body = [Text(f"Training step {report.step}   /   Paused", style="bold cyan"),
+                            Text("Space Resume   N Next   F Forward   B Backward   W Weights"),
+                            Text("G Graphs   D Diagnostics   S Skip pauses   Esc Dashboard"), Text("")]
+                    if view == "g" and current.loss_history:
+                        charts, _ = self._trend_charts(current, max(26, self._console.width),
+                                                       max(3, (self._console.height - 13) // 2), stack=True)
+                        body.append(charts)
+                    elif view == "g":
+                        body.append(Text("Enable loss history to plot training metrics."))
+                    elif view == "d":
+                        body.extend(Text(issue["label"]) for issue in current.health)
+                        if not current.health:
+                            body.append(Text("No recent findings"))
+                        body.extend(Text(line) for line in current.observation_details)
+                    elif view == "b":
+                        body.append(Text("Backward   /   Input gradient RMS", style="bold"))
+                        peak = max((layer.gradient_rms or 0 for layer in report.layers), default=0)
+                        for layer in reversed(report.layers):
+                            value = layer.gradient_rms
+                            if value is not None:
+                                ratio = value / peak if peak else 0
+                                bar = "#" * round(22 * ratio) if 0 <= ratio <= 1 else ""
+                                body.append(Text(f"{layer.index} {layer.name:<16} {value:10.4g}  {bar}"))
+                    elif view == "f":
+                        body.append(Text(self.network, style="bold"))
+                        for layer in report.layers:
+                            body.append(Text(f"{layer.index} {layer.name:<18} {layer.shape}"))
+                        if report.prediction:
+                            body.append(Text("First example   /   Highest probabilities", style="bold"))
+                            for label, probability in report.prediction.ranked:
+                                mark = "  target" if label == report.prediction.target else ""
+                                bar = "#" * round(30 * probability) if 0 <= probability <= 1 else ""
+                                body.append(Text(f"{label:4}  {probability:7.2%}  {bar}{mark}"))
+                        else:
+                            body.append(Text(f"First output {report.output_value:.6g}"))
+                    else:
+                        for role, line in _inspection_sections(report):
+                            if role != "title":
+                                body.append(Text(line, style="bold cyan" if role == "heading" else ""))
+                    page.update(Group(*body), refresh=True)
+                    key = self._keys.read(wait=True)
+                    if key in (" ", "\r", "\n", "\x1b"):
+                        return InspectionAction.CONTINUE
+                    if key == "s":
+                        return InspectionAction.SKIP_REMAINING
+                    if key == "n":
+                        return InspectionAction.NEXT
+                    view = key
+        finally:
+            self._live.start(refresh=True)
+
+    def render(self, presentation: MonitorPresentation) -> None:
+        if self._live is not None:
+            self._live.update(self.render_panel(presentation), refresh=True)
+
+    def show_inspection(self, report, *, pause=True):
         from rich.console import Group
         from rich.panel import Panel
+        from rich.text import Text
+
+        sections = _inspection_sections(report, details=pause)
+        _, title = next(sections)
+        body = []
+        for role, line in sections:
+            if role == "section":
+                body.append(Text(""))
+            body.append(Text(line, style="bold cyan" if role != "row" else ""))
+        interactive = pause and _interactive(self._console.file)
+        if interactive:
+            body.extend([Text(""), Text("Enter  Resume     S + Enter  Skip remaining pauses", style="bold cyan")])
+        panel = Panel(Group(*body), title=title, title_align="left", border_style="cyan", padding=(1, 2))
+        if not interactive:
+            self._console.print(panel)
+            return InspectionAction.CONTINUE
+        self._live.stop()
+        try:
+            with self._console.screen():
+                self._console.print(panel)
+                return _read_action()
+        finally:
+            self._live.start(refresh=True)
+
+    def render_panel(self, presentation):
+        from rich.console import Group
         from rich.table import Table
         from rich.text import Text
 
-        display_epoch = (
-            presentation.run_epoch
-            if presentation.run_epoch is not None
-            else presentation.epoch
-        )
-        total_epochs = max(1, presentation.total_epochs)
-        batches = max(1, presentation.batches)
-
+        width, height = self._console.size if self._console is not None else (80, 24)
+        display_epoch = presentation.run_epoch if presentation.run_epoch is not None else presentation.epoch
+        if self.compact:
+            progress = presentation.progress()
+            percent = f"  {progress:.1%}" if progress is not None else ""
+            return Text(f"VanillaNets  /  VS Code    Epoch {display_epoch}    Step {presentation.run_step}{percent}",
+                        style="bold cyan")
+        header = [Text("VanillaNets  Training", style="bold")]
+        if self.network and height >= 18:
+            header.append(Text(self.network, overflow="ellipsis", no_wrap=True))
+        if self.controls_active:
+            header.append(Text("Space Pause   N Next   F Forward   B Backward   W Weights   G Graphs   D Health",
+                               style="cyan"))
+        progress = []
         if presentation.show_epoch_progress:
-            if presentation.kind == "epoch":
-                epoch_completed = float(min(display_epoch, total_epochs))
-            else:
-                batch_frac = max(0.0, min(1.0, presentation.batch / batches))
-                epoch_completed = min(
-                    float(total_epochs),
-                    max(0.0, (display_epoch - 1) + batch_frac),
-                )
-            self._epoch_progress.update(
-                self._epoch_task,
-                completed=epoch_completed,
-                total=float(total_epochs),
-                label=f"{display_epoch}/{presentation.total_epochs}",
-            )
-
+            epochs = presentation.total_epochs or "?"
+            progress.append(f"Epoch {display_epoch}/{epochs}")
         if presentation.show_batch_progress:
-            if self._last_batch_epoch != display_epoch:
-                self._batch_progress.reset(
-                    self._batch_task,
-                    total=batches,
-                    completed=0,
-                    start=True,
-                    label=f"0/{batches}",
-                )
-                self._last_batch_epoch = display_epoch
-            clamped_batch = max(0, min(presentation.batch, batches))
-            self._batch_progress.update(
-                self._batch_task,
-                completed=clamped_batch,
-                total=batches,
-                label=f"{clamped_batch}/{batches}",
-            )
-
-        console_width = self._live.console.width if self._live is not None else 80
-        scalar_pairs: List[Tuple[str, str]] = []
+            progress.append(f"Batch {presentation.batch}/{presentation.batches}")
         if presentation.show_step:
-            scalar_pairs.append(("Step", str(presentation.step)))
-        if presentation.loss is not None:
-            scalar_pairs.append(
-                ("Loss", presentation._format_value(presentation.loss, "loss"))
-            )
-        if presentation.learning_rate is not None:
-            scalar_pairs.append(
-                (
-                    "Learning rate",
-                    presentation._format_value(presentation.learning_rate, "lr"),
-                )
-            )
+            progress.append(presentation.step_label().capitalize())
+        fraction = presentation.progress()
+        if fraction is not None and progress:
+            progress.append(f"{fraction:.1%}")
+        if presentation.elapsed is not None:
+            progress.append(f"Elapsed {presentation.elapsed:.1f}s")
         if presentation.eta is not None:
-            scalar_pairs.append(
-                ("ETA", f"{presentation.eta:{presentation._precision('eta')}}s")
-            )
-        if presentation.show_samples:
-            scalar_pairs.append(("Loss points", str(len(presentation.loss_history))))
+            eta = "<1s" if 0 < presentation.eta < 1 else f"{presentation.eta:.0f}s"
+            progress.append(f"ETA {eta}")
+        if progress:
+            header.append(Text("  ".join(progress), overflow="fold"))
+        if fraction is not None and progress and height >= 9:
+            bar_width = min(56, width)
+            completed = round(fraction * bar_width)
+            bar = Text(("#" if self._ascii_only else "━") * completed, style="cyan")
+            bar.append(("-" if self._ascii_only else "─") * (bar_width - completed), style="dim")
+            header.append(bar)
 
-        renderables = []
-        if presentation.show_epoch_progress:
-            renderables.append(self._epoch_progress)
-        if presentation.show_batch_progress:
-            renderables.append(self._batch_progress)
+        used_rows = len(header)
+        if presentation.detail_level == "minimal":
+            if presentation.loss is not None:
+                header.append(Text(f"Loss {presentation._format_value(presentation.loss, 'loss')}"))
+                used_rows += 1
+        else:
+            metric_rows = presentation.metric_rows()
+            if metric_rows:
+                header.append(_metric_table(metric_rows, width))
+                used_rows += len(metric_rows) + 2
+        if presentation.loss_history and width >= 26 and height >= 14:
+            if height >= 23:
+                header.append(Text(""))
+                used_rows += 1
+            chart_height = 7 if height >= 29 else 5 if height >= 19 else 3
+            charts, chart_rows = self._trend_charts(presentation, width, chart_height,
+                                                   stack=height >= 32)
+            header.append(charts)
+            used_rows += chart_rows
+        elif presentation.loss_history and width >= 22 and height >= 8:
+            spark, _ = loss_chart(presentation.loss_history, presentation.total_steps,
+                                  width - 12, ascii_only=True)
+            header.append(Text("Loss trend  " + spark, style="cyan"))
+            used_rows += 1
 
-        if scalar_pairs:
-            if console_width >= 56 and len(scalar_pairs) > 1:
-                right_label_width = max(
-                    len(scalar_pairs[idx][0])
-                    for idx in range(1, len(scalar_pairs), 2)
-                )
-                grid = Table.grid(expand=True, padding=(0, _COLUMN_GAP))
-                grid.add_column(style="bold cyan", width=_LABEL_WIDTH, no_wrap=True)
-                grid.add_column(ratio=1, no_wrap=True)
-                grid.add_column(style="bold cyan", width=right_label_width, no_wrap=True)
-                grid.add_column(ratio=1, no_wrap=True)
-                for idx in range(0, len(scalar_pairs), 2):
-                    left_label, left_val = scalar_pairs[idx]
-                    if idx + 1 < len(scalar_pairs):
-                        right_label, right_val = scalar_pairs[idx + 1]
-                    else:
-                        right_label, right_val = "", ""
-                    grid.add_row(left_label, left_val, right_label, right_val)
+        if presentation.layer_rows and height - used_rows >= 6 and width >= 28:
+            rows = presentation.layer_rows
+            limit = len(rows) if presentation.full_layer_table else min(6, height - used_rows - 3)
+            if len(rows) > limit:
+                limit -= 1
+            first = (limit + 1) // 2
+            last = limit // 2
+            indices = (*range(first), *range(len(rows) - last, len(rows))) if limit < len(rows) else range(len(rows))
+            header.append(Text(f"Layer diagnostics  Sampled step {presentation.layer_step}", style="bold"))
+            table = Table(box=None, padding=(0, 1), pad_edge=False)
+            if width < 45:
+                columns = (0, 3)
+            elif width < 105 and len(presentation.layer_columns) > 6:
+                columns = (0, 1, 2, 3, 6)
             else:
-                grid = Table.grid(expand=True, padding=(0, _COLUMN_GAP))
-                grid.add_column(style="bold cyan", width=_LABEL_WIDTH, no_wrap=True)
-                grid.add_column()
-                for label, val in scalar_pairs:
-                    grid.add_row(label, val)
-            renderables.append(grid)
-
-        train_metrics = ", ".join(
-            f"{name}={presentation._format_value(value, 'metric')}"
-            for name, value in presentation.metrics.items()
-        )
-        val_metrics = ", ".join(
-            f"{name}={presentation._format_value(value, 'metric')}"
-            for name, value in presentation.validation.items()
-        )
-        if train_metrics or val_metrics:
-            metric_grid = Table.grid(expand=True, padding=(0, _COLUMN_GAP))
-            metric_grid.add_column(style="bold cyan", width=_LABEL_WIDTH, no_wrap=True)
-            metric_grid.add_column()
-            if train_metrics:
-                metric_grid.add_row("Metrics", train_metrics)
-            if val_metrics:
-                metric_grid.add_row("Validation", val_metrics)
-            renderables.append(metric_grid)
-
-        if presentation.loss_history:
-            progress_steps = (
-                presentation.run_step
-                if presentation.run_step is not None
-                else presentation.step
-            )
-            total_steps = (
-                presentation.total_steps
-                if presentation.total_steps > 0
-                else self._total_steps
-            )
-            renderables.append(
-                _build_loss_trend_text(
-                    presentation.loss_history,
-                    total_steps=total_steps,
-                    progress_steps=progress_steps,
-                    console_width=console_width,
-                    ascii_only=self._ascii_only,
-                )
-            )
-
+                columns = tuple(range(len(presentation.layer_columns)))
+            for col in columns:
+                table.add_column(presentation.layer_columns[col], overflow="ellipsis", no_wrap=True)
+            for index in indices:
+                if index == len(rows) - last and limit < len(rows):
+                    table.add_row(f"... {len(rows) - limit} more", *("" for _ in columns[1:]))
+                table.add_row(*(rows[index][col] for col in columns))
+            header.append(table)
+            used_rows += min(len(rows), limit) + (3 if limit < len(rows) else 2)
+            if (presentation.gradient_flow and presentation.detail_level == "debug"
+                    and height - used_rows >= len(indices) + 4):
+                header.append(Text("Gradient flow  Layer-input RMS (log)", style="bold"))
+                for index in indices:
+                    header.append(Text(presentation.gradient_flow[index]))
+                used_rows += len(indices) + 1
         if presentation.health:
-            health_text = Text("Health".ljust(_LABEL_WIDTH + _COLUMN_GAP), style="bold cyan")
-            has_critical = any(
-                str(issue.get("kind", "")).lower() in _CRITICAL_HEALTH_KINDS
-                for issue in presentation.health
-            )
-            details = ", ".join(
-                str(issue.get("kind", "issue")) for issue in presentation.health
-            )
-            health_text.append(
-                details,
-                style="bold red" if has_critical else "bold yellow",
-            )
-            renderables.append(health_text)
+            issue = presentation.health[0]
+            style = {"critical": "red", "warning": "yellow"}.get(issue["severity"], "dim")
+            remaining = len(presentation.health) - 1
+            suffix = f"  (+{remaining} more)" if remaining else ""
+            header.append(Text(f"Health  {issue['label']}{suffix}", style=style,
+                               overflow="fold"))
+        elif presentation.show_health and height >= 10:
+            header.append(Text("Health  No recent findings", style="dim"))
+        if presentation.detail_level == "debug" and height - used_rows >= 5 and width >= 60:
+            header.extend(Text(line, style="dim", overflow="fold")
+                          for line in presentation.observation_details)
+        return Group(*header)
 
-        return Panel(
-            Group(*renderables),
-            title="VanillaNets live training",
-            border_style="blue",
-        )
+    def _trend_charts(self, presentation, width, height, *, stack=False):
+        from rich.console import Group
+        from rich.table import Table
+        from rich.text import Text
+
+        charts = [("loss", presentation.loss_history), *presentation.extra_trends]
+        side_by_side = len(charts) == 2 and (width - 3) // 2 - 9 >= (48 if stack else 32)
+        if len(charts) == 2 and not side_by_side and not stack:
+            height = min(height, 3)
+        validation = dict(presentation.validation_trends)
+        chart_width = (width - 3) // 2 if side_by_side else width
+        show_range = presentation.detail_level == "debug"
+        plots = [
+            self._trend(name, train, validation.get(name, ()), presentation.total_steps,
+                        chart_width, height, show_range=show_range)
+            for name, train in charts
+        ]
+        for (name, train), plot in zip(charts, plots):
+            if name == "accuracy" and train:
+                latest = train[-1][1] if isinstance(train[-1], tuple) else train[-1]
+                label = "EMA" if presentation.smoothed else "Batch"
+                plot.append(f"\n{label} {latest:.2%}", style="bright_cyan")
+                if validation.get(name):
+                    reading = validation[name][-1]
+                    value = reading[1] if isinstance(reading, tuple) else reading
+                    plot.append(f"   Val {value:.2%}", style="magenta")
+        legend = Text("Training step  ")
+        if presentation.smoothed:
+            batch = "Smoothed training (20 batches)" if width >= 62 else "Training EMA (20 batches)"
+        else:
+            batch = "Training"
+        legend.append(("- " if self._ascii_only else "━ ") + batch, style="bright_cyan")
+        if any(validation.get(name) for name, _ in charts):
+            legend.append("  ")
+            legend.append("o Validation (per epoch)" if self._ascii_only else "○ Validation (per epoch)",
+                          style="magenta")
+        if side_by_side:
+            grid = Table.grid(padding=(0, 3), pad_edge=False)
+            grid.add_column(width=chart_width)
+            grid.add_column(width=chart_width)
+            grid.add_row(*plots)
+            return Group(grid, legend), height + 4 + int(any(name == "accuracy" for name, _ in charts))
+        return Group(*plots, legend), len(plots) * (height + 3) + 1 + int(any(name == "accuracy" for name, _ in charts))
+
+    def _trend(self, name, train, validation, total_steps, width, height, *, show_range):
+        from rich.text import Text
+
+        axis_width = 8
+        plot_width = width - axis_width - 1
+        plot = metric_plot(train, validation, total_steps, plot_width, height,
+                           accuracy=name == "accuracy", ascii_only=self._ascii_only,
+                           show_range=show_range)
+        vertical, corner, horizontal = "|+-" if self._ascii_only else "│└─"
+        label = "Loss trend" if name == "loss" else name.replace("_", " ").capitalize()
+        title = f"{label} (log)" if plot.scale else label
+        text = Text(title, style="bold", no_wrap=True, overflow="crop")
+        for row, (value, line) in enumerate(zip(plot.values, plot.rows)):
+            text.append(f"\n{value:>{axis_width}}{vertical}")
+            start = 0
+            for index, char in enumerate(line):
+                if char in ("o", "○", "!", "┆", ":") or (row, index) in plot.validation_overlap:
+                    text.append(line[start:index], style="bright_cyan")
+                    style = "red" if char == "!" else "dim cyan" if char in ("┆", ":") else "magenta"
+                    text.append(char, style=style)
+                    start = index + 1
+            text.append(line[start:], style="bright_cyan")
+        text.append("\n" + " " * axis_width + corner + horizontal * plot_width, style="dim")
+        text.append("\n" + " " * (axis_width + 1) + plot.steps.rstrip())
+        return text
 
     def stop(self) -> None:
+        self._keys.stop()
         if self._live is not None:
-            try:
-                self._live.stop()
-            finally:
-                self._live = None
+            live, self._live = self._live, None
+            live.stop()
+
+    def finish(self, lines, *, presentation=None) -> None:
+        from rich.text import Text
+
+        if self._console is not None:
+            if self.compact and isinstance(lines, RunSummary):
+                self._console.print(Text("\n".join(lines.lines(compact=True)), style="bold cyan"))
+                return
+            if isinstance(lines, RunSummary):
+                self._console.print(Text(lines.title, style="bold bright_cyan"))
+                self._console.print(Text(lines.duration, style="dim"))
+                self._console.print(Text(lines.timing))
+                if lines.readings:
+                    self._console.print(_metric_table(lines.readings, self._console.width, title="Results"))
+                for note in lines.notes:
+                    self._console.print(Text(note, style="dim"))
+            if presentation is not None and presentation.loss_history and self._console.width >= 26:
+                charts, _ = self._trend_charts(presentation, self._console.width, 7, stack=True)
+                if isinstance(lines, RunSummary):
+                    self._console.print()
+                self._console.print(charts)
+            if not isinstance(lines, RunSummary):
+                self._console.print(Text("\n".join(lines)))
 
 
 class FallbackRenderer:
-    """Write a compact terminal line when Rich is unavailable."""
+    """Write concise plain-text progress and a persistent summary."""
+
+    compact = False
+
+    @property
+    def line_input(self):
+        return _interactive(self.stream)
 
     def __init__(self, stream=None):
-        self.stream = stream
+        self.stream = stream if stream is not None else sys.stdout
         self._last_len = 0
-        self._total_steps = 0
 
-    def start(self, ctx, _config) -> bool:
+    def start(self, ctx, config) -> bool:
         self._last_len = 0
-        self._total_steps = max(0, int(ctx.total_steps or 0))
         return True
 
+    def show_inspection(self, report, *, pause=True):
+        self.stop()
+        print("\n".join(line for _, line in _inspection_sections(report)), file=self.stream, flush=True)
+        if pause and _interactive(self.stream):
+            print("Enter to continue, S to skip remaining inspections", file=self.stream, flush=True)
+            return _read_action()
+        return InspectionAction.CONTINUE
+
     def render(self, presentation: MonitorPresentation) -> None:
-        stream = self.stream if self.stream is not None else sys.stdout
-        term_width = shutil.get_terminal_size((80, 20)).columns
+        width = shutil.get_terminal_size((80, 20)).columns
         spark = ""
-        if presentation.loss_history and term_width >= 72:
-            progress_steps = (
-                presentation.run_step
-                if presentation.run_step is not None
-                else presentation.step
-            )
-            total_steps = (
-                presentation.total_steps
-                if presentation.total_steps > 0
-                else self._total_steps
-            )
-            spark = _sparkline(
-                presentation.loss_history,
-                total_steps=total_steps,
-                progress_steps=progress_steps,
-                width=16,
-                ascii_only=True,
-                empty=".",
-            )
+        if presentation.loss_history and width >= 72:
+            spark, _ = loss_chart(presentation.loss_history, presentation.total_steps, 16,
+                                  ascii_only=True, empty=" ")
         line = presentation.line(sparkline=spark)
-        is_tty = bool(getattr(stream, "isatty", lambda: False)())
-        if is_tty:
-            max_len = max(1, term_width - 1)
+        if self.compact:
+            line = f"VanillaNets / VS Code   Step {presentation.run_step}/{presentation.total_steps}"
+        if getattr(self.stream, "isatty", lambda: False)():
+            max_len = max(1, width - 1)
             if len(line) > max_len:
-                line = line[: max(0, max_len - 3)] + "..."
-            padding = " " * max(0, self._last_len - len(line))
-            stream.write("\r" + line + padding)
+                line = line[:max_len - min(max_len, 3)] + "." * min(max_len, 3)
+            self.stream.write("\r" + line.ljust(self._last_len))
             self._last_len = len(line)
         else:
-            stream.write(line + "\n")
-            self._last_len = 0
-        stream.flush()
+            self.stream.write(line + "\n")
+        self.stream.flush()
 
     def stop(self) -> None:
-        stream = self.stream if self.stream is not None else sys.stdout
-        if bool(getattr(stream, "isatty", lambda: False)()) and self._last_len:
-            stream.write("\n")
-            stream.flush()
-        self._last_len = 0
+        if self._last_len:
+            self.stream.write("\n")
+            self.stream.flush()
+            self._last_len = 0
+
+    def finish(self, lines, *, presentation=None) -> None:
+        output = lines.lines(compact=self.compact) if isinstance(lines, RunSummary) else lines
+        self.stream.write("\n".join(output) + "\n")
+        self.stream.flush()
 
 
-def _sparkline(
-    values,
-    total_steps: int,
-    progress_steps: int,
-    width: int,
-    *,
-    ascii_only: bool = False,
-    empty: str = " ",
-) -> str:
-    """Render an auto-log, NaN/Inf-safe sparkline across total_steps."""
-    graph, _ = _sparkline_with_scale(
-        values,
-        total_steps=total_steps,
-        progress_steps=progress_steps,
-        width=width,
-        ascii_only=ascii_only,
-        empty=empty,
-    )
-    return graph
-
-
-def _sparkline_with_scale(
-    values,
-    total_steps: int,
-    progress_steps: int,
-    width: int,
-    *,
-    ascii_only: bool = False,
-    empty: str = " ",
-) -> Tuple[str, bool]:
-    """Return (sparkline_str, used_log_scale)."""
-    if width <= 0:
-        return "", False
-
-    glyphs = "._-:=+*#" if ascii_only else "▁▂▃▄▅▆▇█"
-    bad_glyph = "!"
-    flat_glyph = glyphs[3]
-
-    if total_steps <= 0 or progress_steps <= 0 or not values:
-        return empty * width, False
-
-    progress = min(progress_steps, total_steps)
-    observed = [float(v) for v in values[-progress:]]
-    if not observed:
-        return empty * width, False
-
-    filled = min(width, max(1, ceil(progress / total_steps * width)))
-
-    finite_all = [v for v in observed if math.isfinite(v)]
-    if not finite_all:
-        return (bad_glyph * filled) + (empty * (width - filled)), False
-
-    raw_lo = min(finite_all)
-    raw_hi = max(finite_all)
-    use_log = raw_lo > 0.0 and (raw_hi / raw_lo) >= 8.0
-
-    m = len(observed)
-    buckets: List[Optional[float]] = []
-
-    if m == 1:
-        v = observed[0]
-        val = math.log(v) if (use_log and math.isfinite(v)) else v
-        buckets = [val] * filled
-    elif m >= filled:
-        for i in range(filled):
-            start = (i * m) // filled
-            end = max(start + 1, ((i + 1) * m) // filled)
-            chunk = observed[start:end]
-            if any(not math.isfinite(v) for v in chunk):
-                buckets.append(None)
-            elif use_log:
-                buckets.append(sum(math.log(v) for v in chunk) / len(chunk))
-            else:
-                buckets.append(sum(chunk) / len(chunk))
-    else:
-        for i in range(filled):
-            pos = i * (m - 1) / (filled - 1)
-            left = int(pos)
-            right = min(left + 1, m - 1)
-            fraction = pos - left
-            nearest = observed[right] if fraction >= 0.5 else observed[left]
-            if not math.isfinite(nearest):
-                buckets.append(None)
-            elif not math.isfinite(observed[left]):
-                v = observed[right]
-                buckets.append(math.log(v) if use_log else v)
-            elif not math.isfinite(observed[right]):
-                v = observed[left]
-                buckets.append(math.log(v) if use_log else v)
-            else:
-                a = math.log(observed[left]) if use_log else observed[left]
-                b = math.log(observed[right]) if use_log else observed[right]
-                buckets.append(a * (1.0 - fraction) + b * fraction)
-
-    finite_buckets = [b for b in buckets if b is not None and math.isfinite(b)]
-    if not finite_buckets:
-        return (bad_glyph * filled) + (empty * (width - filled)), use_log
-
-    lo_b = min(finite_buckets)
-    hi_b = max(finite_buckets)
-    span_b = hi_b - lo_b
-
-    chars: List[str] = []
-    last_idx = len(glyphs) - 1
-    for val in buckets:
-        if val is None or not math.isfinite(val):
-            chars.append(bad_glyph)
-        elif span_b < 1e-12:
-            chars.append(flat_glyph)
-        else:
-            idx = max(0, min(last_idx, round((val - lo_b) / span_b * last_idx)))
-            chars.append(glyphs[idx])
-
-    return "".join(chars) + (empty * (width - filled)), use_log
-
-
-def _build_loss_trend_text(
-    values,
-    *,
-    total_steps: int,
-    progress_steps: int,
-    console_width: int,
-    ascii_only: bool = False,
-):
-    from rich.cells import cell_len
+def _metric_table(rows, width, *, title="Metrics"):
+    from rich import box
+    from rich.table import Table
     from rich.text import Text
 
-    label = "Loss trend".ljust(_LABEL_WIDTH + _COLUMN_GAP)
-    track_char = "." if ascii_only else "·"
-    inner_width = max(1, console_width - 4)  # Panel border (2) + default padding (2)
-
-    take = min(progress_steps, max(1, total_steps))
-    observed = [] if take <= 0 else [float(v) for v in values[-take:]]
-    finite_vals = [v for v in observed if math.isfinite(v)]
-    has_nonfinite = len(finite_vals) < len(observed)
-
-    raw_lo = min(finite_vals) if finite_vals else None
-    raw_hi = max(finite_vals) if finite_vals else None
-    would_log = (
-        raw_lo is not None
-        and raw_hi is not None
-        and raw_lo > 0.0
-        and (raw_hi / raw_lo) >= 8.0
-    )
-
-    suffix_base = f"  min {raw_lo:.3g} max {raw_hi:.3g}" if finite_vals else ""
-    if has_nonfinite:
-        suffix_full = suffix_base + "  non-finite!"
-    elif would_log:
-        suffix_full = suffix_base + " (log)"
-    else:
-        suffix_full = suffix_base
-
-    suffix = suffix_full
-    graph_width = inner_width - cell_len(label) - cell_len(suffix)
-    if graph_width < 12 and would_log and not has_nonfinite:
-        suffix = suffix_base
-        graph_width = inner_width - cell_len(label) - cell_len(suffix)
-    if graph_width < 12 and suffix:
-        suffix = "  non-finite!" if has_nonfinite else ""
-        graph_width = inner_width - cell_len(label) - cell_len(suffix)
-    if graph_width < 12:
-        suffix = ""
-        graph_width = max(0, inner_width - cell_len(label))
-    if graph_width < 4 and would_log and not has_nonfinite:
-        suffix = suffix_base
-
-    trend = Text(label, style="bold cyan", no_wrap=True, overflow="crop")
-
-    if graph_width >= 4:
-        spark, _ = _sparkline_with_scale(
-            observed,
-            total_steps=total_steps,
-            progress_steps=progress_steps,
-            width=graph_width,
-            ascii_only=ascii_only,
-            empty=track_char,
-        )
-        curve_style = _trend_style(finite_vals, has_nonfinite)
-        i = 0
-        n = len(spark)
-        while i < n:
-            ch = spark[i]
-            if ch == "!":
-                j = i + 1
-                while j < n and spark[j] == "!":
-                    j += 1
-                trend.append(spark[i:j], style="bold red")
-                i = j
-            elif ch == track_char:
-                j = i + 1
-                while j < n and spark[j] == track_char:
-                    j += 1
-                trend.append(spark[i:j], style="dim")
-                i = j
-            else:
-                j = i + 1
-                while j < n and spark[j] not in ("!", track_char):
-                    j += 1
-                trend.append(spark[i:j], style=curve_style)
-                i = j
-
-    if suffix:
-        trend.append(suffix, style="bold red" if has_nonfinite else "dim")
-
-    return trend
-
-
-def _trend_style(finite_vals: List[float], has_nonfinite: bool) -> str:
-    if has_nonfinite or len(finite_vals) < 2:
-        return "bold yellow"
-    lo = min(finite_vals)
-    hi = max(finite_vals)
-    span = hi - lo
-    if span < 1e-12:
-        return "bold yellow"
-    window = max(1, len(finite_vals) // 4)
-    start_avg = sum(finite_vals[:window]) / window
-    end_avg = sum(finite_vals[-window:]) / window
-    delta = end_avg - start_avg
-    if delta < -0.01 * span:
-        return "bold green"
-    if delta > 0.01 * span:
-        return "bold red"
-    return "bold yellow"
+    columns = tuple(dict.fromkeys(name for _, row in rows for name in row))
+    table = Table(box=box.SIMPLE, show_edge=False, pad_edge=False, padding=(0, 1),
+                  collapse_padding=True, header_style="bold")
+    table.add_column(title, overflow="ellipsis", no_wrap=True)
+    for name in columns:
+        label = "LR" if name == "Learning rate" and width < 60 else name
+        table.add_column(label, justify="right", overflow="ellipsis", no_wrap=True)
+    for label, values in rows:
+        label_style = "bold" if not label.startswith("Best") else "dim"
+        table.add_row(Text(label, style=label_style), *(values.get(name, "") for name in columns))
+    return table
 
 
 def _ensure_utf8_stream(stream) -> None:
     """Make a writable stream capable of rendering Rich Unicode glyphs."""
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        encoding = getattr(stream, "encoding", None)
+        if not encoding or encoding.lower().replace("-", "") != "utf8":
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                try:
+                    reconfigure(encoding="utf-8", errors="replace")
+                except (AttributeError, OSError, ValueError):
+                    pass
+
+
+def print_classification_report(history, predictions, targets, *, num_classes=None):
+    """Print the first 12 batch metrics and a class confusion matrix."""
+    from vanillanets.metrics import ConfusionMatrix
+
+    matrix = ConfusionMatrix().calculate(predictions, targets, num_classes=num_classes)
+    rows = []
+    accuracy = history.step_metrics.get("accuracy")
+    for index, step in enumerate(history.steps[:12]):
+        score = f"{accuracy[index]:.2%}" if accuracy is not None else "-"
+        rows.append((f"Step {step}", f"{history.step_loss[index]:.4f}", score))
+    try:
+        from rich import box
+        from rich.console import Console
+        from rich.table import Table
+        from rich.text import Text
+    except ImportError:
+        if rows:
+            print("\nFirst 12 training batches")
+            print(f"{'Step':>10}  {'Loss':>8}  {'Accuracy':>9}")
+            for step, loss, score in rows:
+                print(f"{step:>10}  {loss:>8}  {score:>9}")
+        print("\nConfusion matrix (rows are actual classes, columns are predictions)")
+        print(matrix)
         return
-    encoding = getattr(stream, "encoding", "")
-    if encoding and encoding.lower().replace("-", "") == "utf8":
-        return
-    reconfigure = getattr(stream, "reconfigure", None)
-    if reconfigure is not None:
-        try:
-            reconfigure(encoding="utf-8", errors="replace")
-        except (AttributeError, OSError, ValueError):
-            pass
+
+    console = Console()
+    console.print()
+    sample = Table(box=box.SIMPLE, show_edge=False, pad_edge=False, header_style="bold")
+    sample.add_column("First 12 batches", justify="left")
+    sample.add_column("Loss", justify="right")
+    sample.add_column("Accuracy", justify="right")
+    for row in rows:
+        sample.add_row(*row)
+    if rows:
+        console.print(sample)
+
+    table = Table(box=box.SIMPLE, show_edge=False, pad_edge=False, header_style="bold",
+                  title="Confusion matrix", title_justify="left",
+                  caption="Rows are actual classes. Columns are predictions.",
+                  caption_justify="left")
+    table.add_column("Actual", style="bold", justify="left")
+    for digit in range(len(matrix)):
+        table.add_column(str(digit), justify="right")
+    for actual, counts in enumerate(matrix):
+        cells = []
+        for predicted, count in enumerate(counts):
+            if actual == predicted:
+                cells.append(Text(str(count), style="bold green"))
+            elif count:
+                cells.append(Text(str(count), style="bold yellow"))
+            else:
+                cells.append(Text(".", style="dim"))
+        table.add_row(str(actual), *cells)
+    console.print()
+    console.print(table)

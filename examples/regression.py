@@ -8,9 +8,7 @@ from sklearn.preprocessing import StandardScaler
 from vanillanets import (
     Adam,
     DenseLayer,
-    HealthCheck,
     Linear,
-    LiveMonitor,
     MAE,
     MeanSquaredError,
     Model,
@@ -25,7 +23,7 @@ rng = np.random.default_rng(42)
 indices = rng.choice(len(X), 15_000, replace=False)
 X, y = X[indices], y[indices]
 X = StandardScaler().fit_transform(X)
-X_train, X_test, y_train, y_test = train_test_split(
+X_train, X_val, y_train, y_val = train_test_split(
     X, y, test_size=0.2, random_state=42
 )
 
@@ -48,15 +46,6 @@ model.fit(
     epochs=40,
     batch_size=128,
     shuffle=True,
-    print_every=0,
-    validation_data=(X_test, y_test),
-    callbacks=[
-        LiveMonitor.from_config(),
-        HealthCheck(every=100, action="record"),
-    ],
+    monitor="efficient",
+    validation_data=(X_val, y_val),
 )
-
-test_loss, test_metrics = model.evaluate(X_test, y_test)
-print(f"\nTest loss: {test_loss:.4f}")
-for name, value in test_metrics.items():
-    print(f"{name}: {value:.4f}")

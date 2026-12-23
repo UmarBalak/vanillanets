@@ -1,0 +1,16 @@
+{
+  "name": "vanillanets-monitor",
+  "publisher": "vanillanets",
+  "displayName": "VanillaNets Monitor",
+  "description": "Watch VanillaNets training in an editor panel beside your code.",
+  "version": "0.2.2",
+  "files": ["extension.js", "panel.js", "panel.css"],
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.js",
+  "categories": ["Visualization"],
+  "contributes": {
+    "commands": [
+      { "command": "vanillanets.monitor", "title": "VanillaNets: Open Training Monitor" }
+    ]
+  }
+}

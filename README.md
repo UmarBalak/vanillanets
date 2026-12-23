@@ -1,4 +1,4 @@
-# VanillaNets v1.3.0
+# VanillaNets v1.4.0
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/downloads/)
 [![NumPy](https://img.shields.io/badge/dependency-numpy%201.23%2B-green)](https://numpy.org/)
@@ -7,10 +7,7 @@
 
 **A transparent, NumPy-only neural network library designed for learning and experimentation.**
 
-Documentation:
-
-- [User lifecycle](docs/lifecycle.md)
-- [Author and maintainer lifecycle](docs/author-lifecycle.md)
+Documentation: [User lifecycle](docs/lifecycle.md)
 
 **Shell convention:** command blocks are **PowerShell** unless explicitly
 labeled **CMD**. This README currently contains no CMD-specific commands.
@@ -72,15 +69,63 @@ serialized, so a loaded model starts with empty optimizer state.
 * Detail levels (`minimal`, `normal`, `detailed`, `debug`) and concept focus
 * Automatically generated per-user and project TOML configs
 
-Use sampled deep diagnostics to avoid copying or scanning large arrays every batch:
+Choose `basic` for scalar progress and numerical checks, `learning` for
+sampled layer activations, gradients, and parameter updates, or `debug` for
+more frequent sampling, optimizer state, and stage timing.
 
 ```python
-callbacks = [
-    ConsoleMonitor(every=10),            # one durable, scrollable terminal line every ten epochs
-    LayerStats(every=100, track_update_ratio=False),
-    HealthCheck(every=100, action="record"),
-]
+history = model.fit(X, y, epochs=20, batch_size=32, monitor=True)
 ```
+
+`monitor=True` loads the configured monitor and handles progress printing.
+For fast batches, `monitor="efficient"` samples layers and weight updates
+every 50 steps while keeping per-step metrics and numerical checks.
+Pass an instance to customize monitoring or access observations after training.
+
+```python
+monitor = LiveMonitor(profile="interactive", record_to="training.jsonl")
+history = model.fit(X, y, epochs=20, batch_size=32, monitor=monitor)
+monitor.latest_snapshot
+monitor.latest_layers
+monitor.summary
+```
+
+In a Rich terminal, press **Space** to pause at the next optimizer update.
+Use **F** for predictions, **B** for gradient flow, **W** for the weight update,
+**G** for charts and **D** for diagnostics. **N** advances one update.
+**Esc** or **Space** resumes training. Use `inspect_steps=(2, 80)` to schedule
+pauses. In notebooks the same callback updates an inline display automatically.
+
+For a VS Code editor panel, install the VSIX from the
+[GitHub release](https://github.com/UmarBalak/vanillanet-library/releases/tag/v1.4.0) and run
+**VanillaNets: Open Training Monitor** from the command palette. In the new
+VanillaNets terminal, activate your Python environment and run
+`python -m examples.multiclass_classification`. The panel reads the latest
+frame from a temporary folder dedicated to that terminal. Use **Overview** for
+epoch or step charts, **Network** for layer distributions, **Inspector** for
+the latest 24 captured updates, and **Diagnostics** for findings. The editor
+captures step 1 automatically. Add `--inspect-step 2 --inspect-step 80` to
+the digits command to capture and pause at additional updates. Passing
+`image_shape=(8, 8)` to the monitor includes the first sample of each inspected
+batch as a grayscale image in the local panel. This is opt-in for your own data.
+Closing the panel removes the folder. Rebuild with `npx @vscode/vsce package --no-dependencies`
+inside `vscode/`.
+
+The digits example runs at full speed by default. This command slows it down
+and pauses at two updates.
+
+```powershell
+python -m examples.multiclass_classification --delay 0.02 --inspect-step 2 --inspect-step 80
+```
+
+The final report splits wall time into training, monitor callbacks, deliberate
+delay and inspection pauses. See the [current monitoring guide](docs/monitoring.md)
+for the VS Code views, keyboard controls, public API, timing definitions,
+performance results and limitations.
+
+Set `render=False` to collect observations without terminal output. See the
+[monitoring guide](docs/lifecycle.md#cli-monitoring) for sampling, diagnostics,
+recording, and performance measurements.
 
 Create the per-user and project monitoring configs:
 
@@ -170,8 +215,8 @@ pip install "vanillanets[monitor]"
 Clone the repository and install in development mode:
 
 ```powershell
-git clone https://github.com/UmarBalak/vanillanets.git
-cd vanillanets
+git clone https://github.com/UmarBalak/vanillanet-library.git
+cd vanillanet-library
 pip install -e .
 ```
 
@@ -367,6 +412,14 @@ VanillaNets is built on the principle that **understanding requires transparency
 
 ## Project Status
 
+### v1.4.0 - Beta
+
+* Enable monitoring with `model.fit(..., monitor=True)` or choose a named profile.
+* Inspect predictions, gradients and optimizer updates on selected steps.
+* Follow training in the terminal, notebook or optional VS Code panel.
+* Use `monitor="efficient"` for 50-step layer sampling with per-step numerical checks.
+* See the [release notes](https://github.com/UmarBalak/vanillanet-library/releases/tag/v1.4.0) for installation and compatibility details.
+
 ### v1.3.0 - Beta
 
 **Fully Implemented & Tested:**
@@ -429,7 +482,7 @@ If you use VanillaNets in your research or teaching, please cite:
   title={VanillaNets: A Transparent Neural Network Library},
   author={Umar Balak},
   year={2026},
-  url={https://github.com/UmarBalak/vanillanets}
+  url={https://github.com/UmarBalak/vanillanet-library}
 }
 ```
 

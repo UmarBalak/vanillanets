@@ -2,7 +2,8 @@
 
 import os
 import sys
-from dataclasses import dataclass
+import math
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -31,6 +32,7 @@ class DetailConfig:
     learning_rate: bool = True
     eta: bool = True
     health: bool = True
+    full_layer_table: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,60 @@ class BootstrapConfig:
 
 
 @dataclass(frozen=True)
+class ObservationConfig:
+    layer_every: int = 10
+    update_every: int = 50
+    diagnostic_every: int = 1
+    history_size: int = 80
+    finding_limit: int = 80
+    validation_every: int = 1
+    detailed: bool = True
+    optimizer_state: bool = True
+    stage_timing: bool = False
+    histogram_bins: int = 0
+
+
+@dataclass(frozen=True)
+class DiagnosticConfig:
+    weak_gradient_threshold: float = 1e-8
+    gradient_flow_ratio: float = 0.01
+    exploding_gradient_threshold: float = 1e3
+    dead_relu_threshold: float = 0.9
+    saturation_threshold: float = 0.95
+    large_update_threshold: float = 0.1
+    negligible_update_threshold: float = 1e-8
+    spike_factor: float = 5.0
+    min_loss_spike: float = 1e-3
+    min_improvement: float = 1e-6
+    persistence_steps: int = 20
+    convergence_window: int = 20
+
+
+def _read_settings(data, name, settings_type):
+    location = f"monitor.{name}"
+    defaults = settings_type()
+    configured = data.get(name, {})
+    if not isinstance(configured, dict):
+        raise ConfigurationError(f"{location} must be a table")
+    _validate_keys(configured, {item.name for item in fields(defaults)}, location)
+    parsed = {}
+    for key, value in configured.items():
+        kind = type(getattr(defaults, key))
+        reader = {int: _integer, float: _number, bool: _boolean}[kind]
+        parsed[key] = reader({key: value}, key, f"{location}.{key}")
+        if kind is bool:
+            continue
+        minimum = 0 if key in ("histogram_bins", "validation_every") or kind is float else 1
+        if not math.isfinite(value) or value < minimum:
+            raise ConfigurationError(f"{location}.{key} must be finite and at least {minimum}")
+        if key in ("dead_relu_threshold", "saturation_threshold", "gradient_flow_ratio") and value > 1:
+            raise ConfigurationError(f"{location}.{key} must be at most 1")
+        if key == "histogram_bins" and value > 256:
+            raise ConfigurationError(f"{location}.{key} must be at most 256")
+    return settings_type(**parsed)
+
+
+@dataclass(frozen=True)
 class MonitoringConfig:
     """Resolved monitoring configuration."""
 
@@ -61,6 +117,8 @@ class MonitoringConfig:
     focus: FocusConfig
     sampling: SamplingConfig
     bootstrap: BootstrapConfig
+    observations: ObservationConfig = ObservationConfig()
+    diagnostics: DiagnosticConfig = DiagnosticConfig()
 
     @classmethod
     def load(
@@ -182,6 +240,8 @@ class MonitoringConfig:
                 "focus",
                 "sampling",
                 "bootstrap",
+                "observations",
+                "diagnostics",
             },
             "monitor",
         )
@@ -208,7 +268,8 @@ class MonitoringConfig:
         detail_data = _mapping(data, "detail", "monitor.detail")
         _validate_keys(
             detail_data,
-            {"level", "metrics", "loss_history", "learning_rate", "eta", "health"},
+            {"level", "metrics", "loss_history", "learning_rate", "eta", "health",
+             "full_layer_table"},
             "monitor.detail",
         )
         level = _string(detail_data, "level", "monitor.detail.level")
@@ -232,6 +293,10 @@ class MonitoringConfig:
             ),
             eta=_boolean(detail_data, "eta", "monitor.detail.eta"),
             health=_boolean(detail_data, "health", "monitor.detail.health"),
+            full_layer_table=_boolean(
+                {"full_layer_table": detail_data.get("full_layer_table", False)},
+                "full_layer_table", "monitor.detail.full_layer_table",
+            ),
         )
 
         focus_data = _mapping(data, "focus", "monitor.focus")
@@ -292,6 +357,8 @@ class MonitoringConfig:
             focus=focus,
             sampling=sampling,
             bootstrap=bootstrap,
+            observations=_read_settings(data, "observations", ObservationConfig),
+            diagnostics=_read_settings(data, "diagnostics", DiagnosticConfig),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -311,6 +378,7 @@ class MonitoringConfig:
                 "learning_rate": self.detail.learning_rate,
                 "eta": self.detail.eta,
                 "health": self.detail.health,
+                "full_layer_table": self.detail.full_layer_table,
             },
             "focus": {
                 "concepts": list(self.focus.concepts),
@@ -321,11 +389,14 @@ class MonitoringConfig:
                 "history_size": self.sampling.history_size,
             },
             "bootstrap": {"auto_init": self.bootstrap.auto_init},
+            "observations": asdict(self.observations),
+            "diagnostics": asdict(self.diagnostics),
         }
 
 
 PROFILE_OVERRIDES = {
     "minimal": {
+        "observations": {"detailed": False, "optimizer_state": False, "validation_every": 0},
         "refresh_per_second": 10,
         "scope": {"epochs": True, "batches": False, "steps": False},
         "detail": {
@@ -386,6 +457,11 @@ PROFILE_OVERRIDES = {
         "sampling": {"every": 1, "history_size": 200},
     },
     "debug": {
+        "observations": {
+            "layer_every": 5,
+            "update_every": 20,
+            "stage_timing": True,
+        },
         "refresh_per_second": 60,
         "scope": {"epochs": True, "batches": True, "steps": True},
         "detail": {
@@ -408,6 +484,27 @@ PROFILE_OVERRIDES = {
         },
         "sampling": {"every": 1, "history_size": 500},
     },
+}
+
+PROFILE_OVERRIDES["efficient"] = {
+    **PROFILE_OVERRIDES["balanced"],
+    "refresh_per_second": 4,
+    "observations": {"layer_every": 50, "update_every": 50},
+}
+PROFILE_OVERRIDES["basic"] = {
+    **PROFILE_OVERRIDES["balanced"],
+    "refresh_per_second": 4,
+    "observations": {"detailed": False, "optimizer_state": False},
+}
+PROFILE_OVERRIDES["learning"] = {
+    **PROFILE_OVERRIDES["detailed"],
+    "refresh_per_second": 4,
+    "observations": {"optimizer_state": False},
+}
+PROFILE_OVERRIDES["interactive"] = {
+    **PROFILE_OVERRIDES["learning"],
+    "sampling": {"every": 5, "history_size": 200},
+    "observations": {"optimizer_state": False, "layer_every": 50, "update_every": 50},
 }
 
 
@@ -460,7 +557,14 @@ def _auto_init_setting(raw: Dict[str, Any], base: Dict[str, Any]) -> bool:
 
 
 def _default_template() -> str:
-    return Path(__file__).with_name("default.toml").read_text(encoding="utf-8")
+    template = Path(__file__).with_name("default.toml").read_text(encoding="utf-8")
+    lines = ["# Uncomment a setting below to override the selected profile."]
+    for line in template.splitlines():
+        key = line.partition("=")[0].strip()
+        if "=" in line and not line.startswith("#") and key not in {"profile", "auto_init"}:
+            line = "# " + line
+        lines.append(line)
+    return "\n".join(lines) + "\n"
 
 
 def _load_toml(path: Path) -> Dict[str, Any]:

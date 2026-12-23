@@ -18,6 +18,15 @@ class TrainingContext:
     total_steps: int = 0
     logs: Dict[str, Any] = field(default_factory=dict)
     stop_training: bool = False
+    run_id: str = ""
+    stage: str = "idle"
+    run_step: int = 0
+    completed_steps: int = 0
+    completed_epochs: int = 0
+    status: str = "running"
+    last_stage: Optional[str] = None
+    timing: Dict[str, float] = field(default_factory=dict)
+    delay_seconds: float = 0.0
 
 
 class Callback:
@@ -28,6 +37,11 @@ class Callback:
     """
 
     needs_validation = False
+    needs_stage_timing = False
+    observes_training = False
+
+    def on_forward_begin(self, ctx: TrainingContext):
+        pass
 
     def on_train_begin(self, ctx: TrainingContext):
         pass
@@ -48,6 +62,9 @@ class Callback:
         pass
 
     def on_backward_end(self, ctx: TrainingContext):
+        pass
+
+    def on_update_begin(self, ctx: TrainingContext):
         pass
 
     def on_update_end(self, ctx: TrainingContext):

@@ -1,5 +1,6 @@
 import json
 import time
+from uuid import uuid4
 from pathlib import Path
 
 import numpy as np
@@ -390,7 +391,21 @@ class Model:
 
         return loss_value, results
 
-    def _run_step(self, X_batch, y_batch, ctx=None, step_callbacks=()):
+    def _run_step(self, X_batch, y_batch, ctx=None, step_callbacks=(), update_callbacks=()):
+        clock = time.perf_counter
+        timed = bool(step_callbacks) and any(
+            getattr(cb, "needs_stage_timing", False) for cb in step_callbacks
+        )
+        if step_callbacks:
+            ctx.run_step += 1
+            ctx.stage = "forward_begin"
+            ctx.timing = {}
+            for cb in step_callbacks:
+                hook = getattr(cb, "on_forward_begin", None)
+                if hook is not None:
+                    hook(ctx)
+        if timed:
+            started = clock()
         # --- FORWARD PASS ---
         layer_input = X_batch
         for layer in self.layers:
@@ -398,11 +413,16 @@ class Model:
             layer_input = layer.output
 
         if step_callbacks:
+            if timed:
+                ctx.timing["forward_seconds"] = clock() - started
             ctx.logs["output"] = layer_input
+            ctx.stage = "forward_end"
             for cb in step_callbacks:
                 cb.on_forward_end(ctx)
 
         # --- LOSS & METRICS (computed before parameter update) ---
+        if step_callbacks:
+            ctx.stage = "loss"
         step_loss = float(self.loss.calculate(layer_input, y_batch))
         step_metrics = {
             name: float(metric.calculate(layer_input, y_batch))
@@ -412,10 +432,15 @@ class Model:
         if step_callbacks:
             ctx.logs["loss"] = step_loss
             ctx.logs.update(step_metrics)
+            ctx.stage = "loss_end"
             for cb in step_callbacks:
                 cb.on_loss_end(ctx)
 
         # --- BACKWARD PASS ---
+        if step_callbacks:
+            ctx.stage = "backward"
+        if timed:
+            started = clock()
         if self.softmax_classifier_output is not None:
             self.softmax_classifier_output.backward(layer_input, y_batch)
             dinputs = self.softmax_classifier_output.dinputs
@@ -430,11 +455,22 @@ class Model:
             dinputs = layer.dinputs
 
         if step_callbacks:
+            if timed:
+                ctx.timing["backward_seconds"] = clock() - started
+            ctx.stage = "backward_end"
             for cb in step_callbacks:
                 cb.on_backward_end(ctx)
 
         # --- OPTIMIZATION ---
         self.optimizer.update_learning_rate()
+        if step_callbacks:
+            ctx.stage = "update_begin"
+            for cb in update_callbacks:
+                hook = getattr(cb, "on_update_begin", None)
+                if hook is not None:
+                    hook(ctx)
+        if timed:
+            started = clock()
         for layer in self.layers:
             if hasattr(layer, "weights"):
                 self.optimizer.update_params(layer)
@@ -442,7 +478,11 @@ class Model:
 
         lr = float(self.optimizer.current_learning_rate)
         if step_callbacks:
+            ctx.completed_steps += 1
+            if timed:
+                ctx.timing["update_seconds"] = clock() - started
             ctx.logs["lr"] = lr
+            ctx.stage = "update_end"
             for cb in step_callbacks:
                 cb.on_update_end(ctx)
 
@@ -472,6 +512,7 @@ class Model:
         print_every=100,
         validation_data=None,
         callbacks=None,
+        monitor=False,
     ):
         """Train the model and return a :class:`History` object.
 
@@ -493,10 +534,14 @@ class Model:
             ``needs_validation = True``, which requests validation every epoch.
         callbacks : sequence of Callback or None, optional
             Lifecycle callbacks invoked during training.
+        monitor : bool, str or LiveMonitor, optional
+            True loads the configured live monitor. A profile name overrides
+            the configured profile. Pass a LiveMonitor for
+            custom settings. The live display replaces periodic printing.
 
-        Epoch loss and metrics are sample-weighted across steps so a partial
-        final batch contributes proportionally to its row count. Step logs in
-        ``History`` stay unweighted means for each step.
+        Epoch loss and metrics are sample-weighted across steps. A custom loss
+        with ``reduction = "sum"`` is divided by the number of samples across
+        the epoch. Step logs retain the loss returned by the loss function.
         """
         n_samples = len(X)
         if n_samples == 0:
@@ -513,13 +558,38 @@ class Model:
         shuffle_rng = np.random.default_rng(seed) if seed is not None else self._shuffle_rng
 
         user_callbacks = list(callbacks or ())
+        if monitor is not False:
+            from .monitoring import LiveMonitor
+
+            if any(isinstance(cb, LiveMonitor) for cb in user_callbacks):
+                raise ValueError("Use monitor or a LiveMonitor callback, not both")
+            if monitor is True:
+                monitor = LiveMonitor.from_config()
+            elif isinstance(monitor, str):
+                from .monitoring.config import PROFILE_OVERRIDES
+
+                if monitor in PROFILE_OVERRIDES:
+                    monitor = LiveMonitor.from_config(profile=monitor)
+            if not isinstance(monitor, LiveMonitor):
+                raise TypeError("monitor must be a bool, a known profile name or a LiveMonitor")
+            user_callbacks.append(monitor)
+            print_every = 0
         any_needs_validation = any(
             getattr(cb, "needs_validation", False) for cb in user_callbacks
+        )
+        validation_intervals = tuple(
+            interval
+            for cb in user_callbacks
+            if (interval := getattr(cb, "validation_every", 0))
         )
         all_callbacks = list(user_callbacks)
         if print_every is not None and print_every > 0:
             all_callbacks.append(_PrintCallback(print_every))
-        step_callbacks = [cb for cb in all_callbacks if type(cb) is not _PrintCallback]
+        observers = [cb for cb in user_callbacks if getattr(cb, "observes_training", False)]
+        other_callbacks = [cb for cb in user_callbacks if not getattr(cb, "observes_training", False)]
+        step_callbacks = observers + other_callbacks
+        update_callbacks = other_callbacks + observers
+        sum_loss = getattr(self.loss, "reduction", None) == "sum"
 
         config = {
             "epochs": int(epochs),
@@ -542,15 +612,19 @@ class Model:
             total_steps=int(
                 epochs * np.ceil(n_samples / effective_batch_size)
             ),
+            run_id=uuid4().hex,
+            stage="train_begin",
         )
 
         metric_names = tuple(self.metrics.keys())
         t0 = time.perf_counter()
 
-        for cb in all_callbacks:
-            cb.on_train_begin(ctx)
-
+        started_callbacks = []
+        training_error = None
         try:
+            for cb in sorted(all_callbacks, key=lambda item: not getattr(item, "observes_training", False)):
+                started_callbacks.append(cb)
+                cb.on_train_begin(ctx)
             if not ctx.stop_training:
                 for _ in range(epochs):
                     self.epoch += 1
@@ -561,6 +635,7 @@ class Model:
                         np.ceil(n_samples / effective_batch_size)
                     )
                     ctx.logs = {}
+                    ctx.stage = "epoch_begin"
 
                     for cb in all_callbacks:
                         cb.on_epoch_begin(ctx)
@@ -585,12 +660,14 @@ class Model:
                             ctx.batch = (X_epoch, y_epoch)
                             ctx.batch_index = 1
                             ctx.logs = {}
+                            ctx.stage = "forward"
 
                         step_loss, step_metrics, last_lr = self._run_step(
-                            X_epoch, y_epoch, ctx=ctx, step_callbacks=step_callbacks
+                            X_epoch, y_epoch, ctx=ctx, step_callbacks=step_callbacks,
+                            update_callbacks=update_callbacks,
                         )
                         history.record_step(self.step, step_loss, step_metrics, last_lr)
-                        epoch_loss = step_loss
+                        epoch_loss = step_loss / n_samples if sum_loss else step_loss
                         epoch_metrics = step_metrics
                         stopped_in_step = ctx.stop_training if step_callbacks else False
                     else:
@@ -611,15 +688,17 @@ class Model:
                                 ctx.batch = (X_batch, y_batch)
                                 ctx.batch_index = batch_index
                                 ctx.logs = {}
+                                ctx.stage = "forward"
 
                             step_loss, step_metrics, last_lr = self._run_step(
-                                X_batch, y_batch, ctx=ctx, step_callbacks=step_callbacks
+                                X_batch, y_batch, ctx=ctx, step_callbacks=step_callbacks,
+                                update_callbacks=update_callbacks,
                             )
                             history.record_step(
                                 self.step, step_loss, step_metrics, last_lr
                             )
                             total_samples += batch_len
-                            loss_sum += step_loss * batch_len
+                            loss_sum += step_loss if sum_loss else step_loss * batch_len
                             for name in metric_names:
                                 metric_sums[name] += step_metrics[name] * batch_len
 
@@ -641,10 +720,17 @@ class Model:
                         and print_every > 0
                         and self.epoch % print_every == 0
                     )
-                    if validation_data is not None and (any_needs_validation or is_print_epoch):
+                    is_validation_epoch = any(
+                        (ctx.completed_epochs + 1) % interval == 0
+                        for interval in validation_intervals
+                    )
+                    if validation_data is not None and (
+                        any_needs_validation or is_print_epoch or is_validation_epoch
+                    ):
+                        ctx.stage = "validating"
                         X_val, y_val = validation_data
                         raw_val_loss, raw_val_metrics = self.evaluate(X_val, y_val)
-                        val_loss = float(raw_val_loss)
+                        val_loss = float(raw_val_loss) / len(X_val) if sum_loss else float(raw_val_loss)
                         val_metric_results = {
                             name: float(val) for name, val in raw_val_metrics.items()
                         }
@@ -664,15 +750,34 @@ class Model:
                         val_loss=val_loss,
                         val_metrics=val_metric_results,
                     )
+                    ctx.stage = "epoch_end"
+                    if ctx.batch_index == ctx.batches_per_epoch or not step_callbacks:
+                        ctx.completed_epochs += 1
 
                     for cb in all_callbacks:
                         cb.on_epoch_end(ctx)
 
                     if stopped_in_step or ctx.stop_training:
                         break
+            ctx.status = "stopped" if ctx.stop_training else "completed"
+        except BaseException as error:
+            training_error = error
+            ctx.status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+            raise
         finally:
             history.elapsed_seconds = time.perf_counter() - t0
-            for cb in all_callbacks:
-                cb.on_train_end(ctx)
+            ctx.last_stage = ctx.stage
+            ctx.stage = "train_end"
+            cleanup_error = None
+            for cb in sorted(started_callbacks, key=lambda item: getattr(item, "observes_training", False)):
+                try:
+                    cb.on_train_end(ctx)
+                except BaseException as error:
+                    if cleanup_error is None:
+                        cleanup_error = error
+                    if training_error is None:
+                        ctx.status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+            if training_error is None and cleanup_error is not None:
+                raise cleanup_error
 
         return history

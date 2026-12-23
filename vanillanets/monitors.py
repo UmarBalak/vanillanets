@@ -13,7 +13,7 @@ class TrainingRecorder(Callback):
     """Record copied weights, biases, gradients, and optimizer state per step.
 
     All recorded arrays are independent copies so later updates do not mutate
-    previously saved snapshots.
+    previously saved snapshots. Set ``max_bytes`` to cap retained NumPy data.
     """
 
     def __init__(
@@ -21,14 +21,20 @@ class TrainingRecorder(Callback):
         every: int = 1,
         layers: Optional[List[int]] = None,
         max_snapshots: Optional[int] = None,
+        *,
+        max_bytes: Optional[int] = None,
     ):
         if every < 1:
             raise ValueError("every must be >= 1")
         if max_snapshots is not None and max_snapshots < 1:
             raise ValueError("max_snapshots must be >= 1 or None")
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
+            raise ValueError("max_bytes must be a positive integer or None")
         self.every = int(every)
         self.layer_indices = None if layers is None else list(layers)
         self.max_snapshots = max_snapshots
+        self.max_bytes = max_bytes
+        self.retained_bytes = 0
         self.snapshots: List[Dict[str, Any]] = []
 
     def _target_indices(self, model) -> List[int]:
@@ -43,8 +49,18 @@ class TrainingRecorder(Callback):
             return
 
         opt = ctx.model.optimizer
+        indices = self._target_indices(ctx.model)
+        if self.max_bytes is not None:
+            snapshot_bytes = 0
+            for idx in indices:
+                layer = ctx.model.layers[idx]
+                state = opt.state.get(layer, {})
+                arrays = (layer.weights, layer.biases, layer.dweights, layer.dbiases, *state.values())
+                snapshot_bytes += sum(array.nbytes for array in arrays if array is not None)
+            if self.retained_bytes + snapshot_bytes > self.max_bytes:
+                return
         layer_data: Dict[int, Dict[str, Any]] = {}
-        for idx in self._target_indices(ctx.model):
+        for idx in indices:
             layer = ctx.model.layers[idx]
             opt_state = opt.state.get(layer)
             copied_state = (
@@ -69,6 +85,8 @@ class TrainingRecorder(Callback):
                 "layers": layer_data,
             }
         )
+        if self.max_bytes is not None:
+            self.retained_bytes += snapshot_bytes
 
     def to_npz(self, path: str):
         """Save recorded snapshots to a compressed/uncompressed NPZ archive."""
@@ -207,11 +225,15 @@ class HealthCheck(Callback):
         stall_patience: int = 20,
         stall_min_delta: float = 1e-6,
         every: int = 1,
+        *,
+        history_limit: int = 512,
     ):
         if action not in ("warn", "record", "stop"):
             raise ValueError("action must be 'warn', 'record', or 'stop'")
         if isinstance(every, bool) or not isinstance(every, int) or every < 1:
             raise ValueError("every must be a positive integer")
+        if type(history_limit) is not int or history_limit < 1:
+            raise ValueError("history_limit must be a positive integer")
         self.action = action
         self.exploding_grad_norm = float(exploding_grad_norm)
         self.vanishing_grad_norm = float(vanishing_grad_norm)
@@ -221,6 +243,7 @@ class HealthCheck(Callback):
         self.stall_patience = int(stall_patience)
         self.stall_min_delta = float(stall_min_delta)
         self.every = every
+        self.history_limit = history_limit
         self.issues: List[Dict[str, Any]] = []
         self._best_loss: Optional[float] = None
         self._stall_steps: int = 0
@@ -234,6 +257,8 @@ class HealthCheck(Callback):
             "message": message,
         }
         self.issues.append(issue)
+        if len(self.issues) > self.history_limit:
+            del self.issues[0]
         ctx.logs.setdefault("health", []).append(issue)
         if self.action == "warn":
             warnings.warn(f"HealthCheck [{kind}]: {message}", RuntimeWarning, stacklevel=3)

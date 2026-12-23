@@ -1,0 +1,66 @@
+* { box-sizing: border-box }
+body {
+    --ink: var(--vscode-foreground, #ddd);
+    --muted: var(--vscode-descriptionForeground, #aaa);
+    --rule: color-mix(in srgb, var(--ink) 17%, transparent);
+    --fill: color-mix(in srgb, var(--ink) 4%, transparent);
+    --train: #39bdc8;
+    --val: #efa04c;
+    margin: auto;
+    max-width: 1320px;
+    padding: 18px clamp(12px, 3vw, 38px);
+    font: 13px/1.5 var(--vscode-font-family, system-ui);
+    color: var(--ink);
+    background: var(--vscode-editor-background, #1e1e1e);
+    font-variant-numeric: tabular-nums;
+}
+.vscode-light { --train: #007884; --val: #a14f00 }
+header, .line, nav, .network, .tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+header, .line { justify-content:space-between }
+strong { font-size:19px; letter-spacing:-.4px }
+#status, small, .hint { color:var(--muted); font-size:12px }
+#status { display:flex; align-items:center; gap:8px }
+#status::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--train) }
+nav { margin:16px 0 20px; border-bottom:1px solid var(--rule); gap:16px }
+button, select { cursor:pointer; background:transparent; color:inherit; font:inherit; border:1px solid var(--rule); border-radius:4px; padding:4px 9px }
+option { background:var(--vscode-dropdown-background,#333) }
+button:hover, button[aria-pressed=true] { background:var(--fill); border-color:var(--train) }
+nav button { border:0; border-bottom:2px solid transparent; border-radius:0; padding:7px 0 }
+nav button[aria-pressed=true] { background:transparent; font-weight:600 }
+.guide { margin:0 0 12px; color:var(--muted) }
+.guide summary { width:fit-content; color:var(--vscode-textLink-foreground, var(--train)) }
+.guide p, .insight { max-width:88ch; line-height:1.6 }
+aside { padding:9px 12px; background:var(--fill); border-left:3px solid var(--val); margin-bottom:12px }
+aside button { margin-left:6px }
+h3 { font-size:14px; margin:0 }
+section, article { border:1px solid var(--rule); padding:15px; border-radius:7px; margin-top:14px }
+article { border-left:3px solid var(--val) }
+.cards, .plots {display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.cards { grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); margin:12px 0 }
+.card { background:var(--fill); padding:12px 16px; border-radius:6px; min-width:0 }
+.card b { display:block; font-size:clamp(18px,3.3vw,27px); font-weight:550; letter-spacing:-.6px; overflow-wrap:anywhere }
+.train { color:var(--train) }
+.val { color:var(--val) }
+.plot { min-width:0; position:relative }
+svg { display:block; width:100%; overflow:visible; margin:12px 0 0 }
+svg text { font-size:11px; fill:var(--muted) }
+.plot output { display:block; min-height:20px; font-size:12px }
+.network { margin-top:14px; gap:7px }
+.network button { flex:1; min-width:68px; padding:9px 5px }
+.network small { display:block }
+table { width:100%; border-collapse:collapse; text-align:right; margin:10px 0 }
+td, th { padding:7px; border-bottom:1px solid var(--rule) }
+th { color:var(--muted); font-weight:500 }
+td:first-child, th:first-child { text-align:left }
+.scroll { overflow:auto }
+.bar { display:grid; grid-template-columns:minmax(95px,1fr) 3fr 85px; gap:9px; align-items:center; margin:7px 0 }
+.bar span:last-child { text-align:right }
+.track { background:var(--fill); border-radius:3px; overflow:hidden }
+.track i { display:block; height:7px; background:var(--train) }
+.hist { display:flex; align-items:end; gap:2px; height:90px; margin:14px 0 4px }
+.hist i { flex:1; background:var(--train) }
+canvas { width:100px; image-rendering:pixelated; border-radius:4px }
+code,pre { font:12px/1.7 var(--vscode-editor-font-family,monospace); white-space:pre-wrap; overflow-wrap:anywhere }
+details { margin-top:14px }
+summary { cursor:pointer }
+@media(max-width:440px) { nav { gap:9px; font-size:12px } section {padding:10px} .bar {grid-template-columns:90px 1fr 68px} }

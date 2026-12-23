@@ -1239,7 +1239,7 @@ class TestPR03DeprecationsAndMetadata:
         assert not (root / "requirements.txt").exists()
 
         pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'version = "1.3.0"' in pyproject_text
+        assert 'version = "1.4.0"' in pyproject_text
         assert 'requires-python = ">=3.9"' in pyproject_text
         assert '"numpy>=1.23"' in pyproject_text
         assert '"Development Status :: 4 - Beta"' in pyproject_text
@@ -1446,6 +1446,55 @@ class TestPhase1TrainingLoop:
         model.fit(X, y, epochs=2, batch_size=4, print_every=0, callbacks=[Recorder()])
 
         assert total_steps == [6]
+
+    def test_callback_context_has_run_id_and_stage_metadata(self):
+        stages = []
+        run_ids = []
+
+        class Recorder(Callback):
+            def on_train_begin(self, ctx):
+                run_ids.append(ctx.run_id)
+                stages.append(ctx.stage)
+
+            def on_forward_end(self, ctx):
+                stages.append(ctx.stage)
+
+            def on_loss_end(self, ctx):
+                stages.append(ctx.stage)
+
+            def on_backward_end(self, ctx):
+                stages.append(ctx.stage)
+
+            def on_update_end(self, ctx):
+                stages.append(ctx.stage)
+
+            def on_epoch_end(self, ctx):
+                stages.append(ctx.stage)
+
+            def on_train_end(self, ctx):
+                stages.append(ctx.stage)
+
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(4, 2))
+        y = rng.integers(0, 2, size=(4, 1)).astype(float)
+
+        model = Model()
+        model.add(DenseLayer(2, 1, seed=1))
+        model.add(Sigmoid())
+        model.set(loss=BinaryCrossEntropy(), optimizer=SGD())
+
+        model.fit(X, y, epochs=1, batch_size=4, print_every=0, callbacks=[Recorder()])
+
+        assert run_ids and run_ids[0]
+        assert stages == [
+            "train_begin",
+            "forward_end",
+            "loss_end",
+            "backward_end",
+            "update_end",
+            "epoch_end",
+            "train_end",
+        ]
 
     def test_validation_frequency_and_needs_validation(self):
         rng = np.random.default_rng(0)
@@ -1746,7 +1795,7 @@ class TestPhase3Views:
             assert "Epoch" in rendered
             assert "Batch" in rendered
             assert "Loss trend" in rendered
-            assert "r2=0.8600" in rendered
+            assert "R2" in rendered and "0.8600" in rendered
         finally:
             monitor.on_train_end(ctx)
 

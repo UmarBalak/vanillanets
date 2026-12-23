@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
     branches: [main]
 
@@ -57,7 +57,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install "${{ matrix.numpy-spec }}" "pytest>=7.0"
-          pip install --no-build-isolation --no-deps -e .
+          pip install -e .
+          if [ "${{ matrix.numpy-label }}" = "latest" ]; then
+            pip install "rich>=13"
+          fi
 
       - name: Run test suite
         run: pytest -v
@@ -84,6 +87,7 @@ jobs:
           python -m venv /tmp/clean-venv
           /tmp/clean-venv/bin/pip install --upgrade pip
           /tmp/clean-venv/bin/pip install dist/*.whl
+          cd /tmp
           /tmp/clean-venv/bin/python - <<'PY'
           import sys
           import warnings

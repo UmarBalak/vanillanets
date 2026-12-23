@@ -35,9 +35,18 @@ def scalar_logs(logs, *, allow_nonfinite: bool = False) -> Dict[str, Any]:
     """Return real scalar logs only, never arrays, booleans, or complex values."""
     result: Dict[str, Any] = {}
     for name, value in logs.items():
+        if type(value) is float or type(value) is int:
+            if allow_nonfinite or type(value) is int or math.isfinite(value):
+                result[str(name)] = value
+            continue
         if not _is_real_scalar(value):
             continue
-        py_value = value.item() if isinstance(value, np.generic) else value
+        if isinstance(value, np.floating):
+            py_value = float(value)
+        elif isinstance(value, np.integer):
+            py_value = int(value)
+        else:
+            py_value = value
         if isinstance(py_value, float) and not math.isfinite(py_value):
             if allow_nonfinite:
                 result[str(name)] = py_value

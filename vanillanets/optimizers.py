@@ -22,6 +22,16 @@ class _BaseOptimizer:
     def advance_step(self):
         self.iterations += 1
 
+    def monitoring_state(self, layer, parameter_name):
+        """Expose state tensors for immediate, read-only observation."""
+        prefix = {"weights": "weight_", "biases": "bias_"}.get(parameter_name)
+        if prefix is None:
+            return {}
+        return {
+            name: value for name, value in self.state.get(layer, {}).items()
+            if name.startswith(prefix)
+        }
+
     def reset(self):
         """Clear per-layer optimizer state and reset step tracking."""
         self.state.clear()

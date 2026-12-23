@@ -14,9 +14,6 @@ from vanillanets import (
     Accuracy,
     BinaryCrossEntropy,
     DenseLayer,
-    HealthCheck,
-    LayerStats,
-    LiveMonitor,
     Model,
     ReLU,
     Sigmoid,
@@ -43,16 +40,11 @@ model.set(
 history = model.fit(
     X_train,
     y_train,
-    epochs=20,
+    epochs=2000,
     batch_size=32,
     shuffle=True,
-    print_every=0,
+    monitor=True,
     validation_data=(X_test, y_test),
-    callbacks=[
-        LiveMonitor.from_config(),
-        LayerStats(every=25, track_update_ratio=False),
-        HealthCheck(every=25, action="record"),
-    ],
 )
 
 test_loss, test_metrics = model.evaluate(X_test, y_test)
