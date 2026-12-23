@@ -355,13 +355,19 @@ def test_live_monitor_first_use_bootstraps_project_config(tmp_path):
 
 
 def test_live_monitor_constructor_bootstraps_project_config(tmp_path, monkeypatch):
+    from vanillanets.monitoring.config import user_config_path
+
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("VANILLANETS_MONITOR_CONFIG", raising=False)
 
     monitor = LiveMonitor(env=False)
 
     assert (tmp_path / ".vanillanets.toml").exists()
-    assert (tmp_path / "appdata" / "vanillanets" / "monitor.toml").exists()
+    assert user_config_path().is_relative_to(tmp_path)
+    assert user_config_path().is_file()
     assert monitor.config.profile == "balanced"
 
 

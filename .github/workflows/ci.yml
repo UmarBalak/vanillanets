@@ -9,7 +9,8 @@ on:
 jobs:
   test:
     name: Python ${{ matrix.python-version }} (numpy ${{ matrix.numpy-label }})
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 lacks setup-python builds for older supported interpreters.
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
