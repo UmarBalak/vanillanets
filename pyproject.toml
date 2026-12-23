@@ -52,10 +52,10 @@ monitor = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/UmarBalak/vanillanet-library"
+Homepage = "https://github.com/UmarBalak/vanillanets"
 Documentation = "https://vanillanets.cohernt.xyz"
-Repository = "https://github.com/UmarBalak/vanillanet-library"
-"Bug Tracker" = "https://github.com/UmarBalak/vanillanet-library/issues"
+Repository = "https://github.com/UmarBalak/vanillanets"
+"Bug Tracker" = "https://github.com/UmarBalak/vanillanets/issues"
 
 [tool.setuptools]
 packages = ["vanillanets", "vanillanets.monitoring"]

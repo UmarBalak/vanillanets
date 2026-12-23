@@ -36,7 +36,7 @@ specific update, or add a small delay to follow the charts as they change.
 ## VS Code
 
 Download `vanillanets-monitor.vsix` from the
-[GitHub release](https://github.com/UmarBalak/vanillanet-library/releases/tag/v1.4.0).
+[GitHub release](https://github.com/UmarBalak/vanillanets/releases/tag/v1.4.0).
 Install with **Extensions: Install from VSIX…**, or run the following
 command in the download directory.
 

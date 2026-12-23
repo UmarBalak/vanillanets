@@ -97,7 +97,7 @@ Use **F** for predictions, **B** for gradient flow, **W** for the weight update,
 pauses. In notebooks the same callback updates an inline display automatically.
 
 For a VS Code editor panel, install the VSIX from the
-[GitHub release](https://github.com/UmarBalak/vanillanet-library/releases/tag/v1.4.0) and run
+[GitHub release](https://github.com/UmarBalak/vanillanets/releases/tag/v1.4.0) and run
 **VanillaNets: Open Training Monitor** from the command palette. In the new
 VanillaNets terminal, activate your Python environment and run
 `python -m examples.multiclass_classification`. The panel reads the latest
@@ -215,8 +215,8 @@ pip install "vanillanets[monitor]"
 Clone the repository and install in development mode:
 
 ```powershell
-git clone https://github.com/UmarBalak/vanillanet-library.git
-cd vanillanet-library
+git clone https://github.com/UmarBalak/vanillanets.git
+cd vanillanets
 pip install -e .
 ```
 
@@ -418,7 +418,7 @@ VanillaNets is built on the principle that **understanding requires transparency
 * Inspect predictions, gradients and optimizer updates on selected steps.
 * Follow training in the terminal, notebook or optional VS Code panel.
 * Use `monitor="efficient"` for 50-step layer sampling with per-step numerical checks.
-* See the [release notes](https://github.com/UmarBalak/vanillanet-library/releases/tag/v1.4.0) for installation and compatibility details.
+* See the [release notes](https://github.com/UmarBalak/vanillanets/releases/tag/v1.4.0) for installation and compatibility details.
 
 ### v1.3.0 - Beta
 
@@ -482,7 +482,7 @@ If you use VanillaNets in your research or teaching, please cite:
   title={VanillaNets: A Transparent Neural Network Library},
   author={Umar Balak},
   year={2026},
-  url={https://github.com/UmarBalak/vanillanet-library}
+  url={https://github.com/UmarBalak/vanillanets}
 }
 ```
 

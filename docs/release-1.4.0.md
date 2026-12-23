@@ -20,14 +20,14 @@ from VSIX…** and run **VanillaNets: Open Training Monitor**.
   and non-finite checks remain active.
 * Pass `LiveMonitor(inspect_steps=(2, 80))` to pause on selected updates.
   Timing separates monitoring, training, deliberate delays and pauses.
-* See the [monitoring guide](https://github.com/UmarBalak/vanillanet-library/blob/v1.4.0/docs/monitoring.md)
+* See the [monitoring guide](https://github.com/UmarBalak/vanillanets/blob/v1.4.0/docs/monitoring.md)
   for configuration, local data handling, benchmarks and limitations.
 
 ## Upgrading from PyPI 1.0.1
 
 This release also includes mini-batch training, callbacks, History,
 model inspection, persistence, plotting and configurable terminal views.
-Review the [lifecycle guide](https://github.com/UmarBalak/vanillanet-library/blob/v1.4.0/docs/lifecycle.md)
+Review the [lifecycle guide](https://github.com/UmarBalak/vanillanets/blob/v1.4.0/docs/lifecycle.md)
 before upgrading custom training code. The legacy `activation=` constructor
 argument and old optimizer hooks were removed. Add activation layers
 explicitly, for example `model.add(ReLU())` after a dense layer.
