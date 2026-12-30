@@ -81,6 +81,8 @@ class MonitorPresentation:
     validation_epoch: Optional[int] = None
     smoothed: bool = False
     last_epoch_metrics: Optional[tuple] = None
+    focused: bool = False
+    activation_note: str = ""
 
     def line(self, *, sparkline: str = "") -> str:
         parts = []
@@ -112,7 +114,7 @@ class MonitorPresentation:
         if self.health:
             kinds = ", ".join(issue.get("label", issue.get("kind", "issue")) for issue in self.health)
             parts.append(f"health={kinds}")
-        if self.layer_step is not None:
+        if self.layer_step is not None and not self.focused:
             first, last = self.layer_rows[0], self.layer_rows[-1]
             layers = first[:1] + last[:1] if first != last else first[:1]
             gradients = (first[3], last[3]) if first != last else (first[3],)
@@ -342,7 +344,16 @@ class MonitorPresenter:
                     if f"val_{name}" in metric_history
                 )
 
+        activation_note = ""
+        for layer in layers if layer_rows else ():
+            fraction = layer.activation_specific.get("inactive_fraction")
+            if fraction is not None:
+                activation_note = (f"{layer.layer_name} at step {layer.observation_step}: "
+                                   f"{fraction:.1%} of outputs were zero on this batch.")
+                break
         return MonitorPresentation(
+            focused=config.profile == "learning",
+            activation_note=activation_note,
             kind=event.kind,
             detail_level=level,
             epoch=event.epoch,
@@ -485,7 +496,9 @@ class MonitorPresenter:
                 notes.extend("  ".join(row) for row in layer_rows)
         return RunSummary(
             f"VanillaNets  {summary.status.capitalize()}",
-            f"{summary.completed_epochs} epochs  {summary.completed_steps} steps  {summary.duration_seconds:.2f}s",
+            f"{summary.completed_epochs} epoch{'s' if summary.completed_epochs != 1 else ''}  "
+            f"{summary.completed_steps} step{'s' if summary.completed_steps != 1 else ''}  "
+            f"{summary.duration_seconds:.2f}s",
             tuple(rows), tuple(notes),
             f"Training {summary.training_seconds:.3f}s   Monitor {summary.monitoring_seconds:.3f}s   "
             f"Delay {summary.delay_seconds:.3f}s   Paused {summary.paused_seconds:.3f}s",

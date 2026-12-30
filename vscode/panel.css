@@ -43,6 +43,7 @@ article { border-left:3px solid var(--val) }
 .val { color:var(--val) }
 .plot { min-width:0; position:relative }
 svg { display:block; width:100%; overflow:visible; margin:12px 0 0 }
+.plot:only-child svg { max-width:700px; margin-inline:auto }
 svg text { font-size:11px; fill:var(--muted) }
 .plot output { display:block; min-height:20px; font-size:12px }
 .network { margin-top:14px; gap:7px }

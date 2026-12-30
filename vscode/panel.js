@@ -22,6 +22,17 @@ const guide = document.createElement("details");
 guide.className = "guide";
 main.before(guide);
 const opened = new Set();
+const expanded = new Set();
+main.addEventListener("toggle", event => {
+    const key = event.target.dataset.detail;
+    if (!key || !main.contains(event.target)) return;
+    if (event.target.open) expanded.add(key);
+    else expanded.delete(key);
+}, true);
+function disclosure(key, label, body) {
+    return '<details data-detail="' + key + '"' + (expanded.has(key) ? " open" : "") +
+        '><summary>' + label + '</summary>' + body + '</details>';
+}
 guide.ontoggle = () => {
     if (guide.open) opened.add(tab);
     else opened.delete(tab);
@@ -144,7 +155,7 @@ function overview() {
     const last = data.epochs.at(-1);
     const train = last?.[1], validation = last?.[2];
     const test = data.rows.find(([label]) => label === "Held-out test")?.[1];
-    let cards = test ? card("Test accuracy", test.Accuracy, "Held-out data") :
+    let cards = test?.Accuracy != null ? card("Test accuracy", test.Accuracy, "Held-out data") :
         card("Step", data.step + " / " + (data.total || "—"), "Epoch " + data.epoch);
     if (validation?.loss != null) cards += card("Validation loss", number(validation.loss), "Epoch " + last[0]);
     if (train?.accuracy != null && validation?.accuracy != null) {
@@ -169,7 +180,7 @@ function overview() {
         }
     }
     main.innerHTML = '<div class="cards">' + cards + '</div>' +
-        (data.timing ? '<p class="hint">' + escapeText(data.timing) + '</p>' : "") +
+        (data.timing && !data.focused ? '<p class="hint">' + escapeText(data.timing) + '</p>' : "") +
         (insight ? '<p class="insight">' + escapeText(insight) + '</p>' : "") +
         (data.total && !data.duration ? bar("Progress", data.step/data.total, percent(data.step/data.total)) : "") +
         '<div class="line"><div class="tools"><span class="train">' +
@@ -177,9 +188,21 @@ function overview() {
         '</span>' + (measured.length ? '<span class="val">Validation</span>' : '') + '</div><div class="tools">' +
         toggle("steps","Steps",!epochMode) + toggle("epochs","Epochs",epochMode) +
         (positive ? toggle("log","Log loss",logarithmic) : "") + '</div></div><div class="plots"></div>' +
-        table(data.rows) + network();
+        table(data.rows) + (data.focused ? "" : network());
+    const latest = data.inspections.at(-1);
+    if (latest?.weight) {
+        const w = latest.weight;
+        main.insertAdjacentHTML("beforeend", '<div class="line"><span>Step ' + number(latest.step) +
+            ' · Layer ' + number(w.layer) + ' · W[' + escapeText(w.coord.join(", ")) + '] ' +
+            number(w.before) + ' → ' + number(w.after) + '</span>' + toggle("latest","Inspect update",false) + '</div>');
+    }
+    if (data.focused && data.activationNote) {
+        main.insertAdjacentHTML("beforeend", '<p class="hint">' + escapeText(data.activationNote) +
+            ' ReLU maps nonpositive inputs to zero.</p>');
+    }
     const charts = main.querySelector(".plots");
     for (const key of Object.keys(data.training)) {
+        if (data.focused && key !== "loss") continue;
         const chart = plot(key);
         if (chart) charts.append(chart);
     }
@@ -203,6 +226,12 @@ function networkView() {
     if (weight) content += card("Weight gradient RMS", number(weight.gradient?.rms)) +
         card("Weight change (L2)", number(weight.update?.l2_norm)) + card("Update / weight norm", percent(weight.update_to_parameter_ratio));
     content += '</div>';
+    const inactive = layer.activation_specific?.inactive_fraction;
+    if (Number.isFinite(inactive)) {
+        content += bar("Zero outputs", inactive, percent(inactive)) +
+            disclosure("relu", "Why are some outputs zero?",
+                "<p>ReLU maps nonpositive inputs to zero. This fraction counts values across the batch. One batch cannot establish persistent inactivity.</p>");
+    }
     if (activation?.histogram) {
         const [edges, counts] = activation.histogram;
         const peak = Math.max(1, ...counts);
@@ -235,12 +264,17 @@ function inspector() {
         const ranked = item.probabilities?.map((v,i) => [i,v]).sort((a,b) => b[1]-a[1]) || sample.ranked;
         for (const [label,v] of ranked) content += bar("Class " + label + (label === sample.target ? " · target" : ""), v, percent(v));
         content += '</section>';
-    } else content += card("First output",number(item.output_value));
+    } else {
+        content += card("First output",number(item.output_value),
+            item.target_value == null ? "" : "Target " + number(item.target_value));
+        if (item.squared_error != null) content += card("Sample squared error",number(item.squared_error));
+    }
     content += '<div class="cards">' + (sample ? card("Sample loss", number(sample.sample_loss),
         "−ln(" + number(sample.target_probability) + ") · clipped") : "") + card("Batch loss",number(item.loss)) + '</div>';
-    content += '<section><h3>Backward pass · input gradient RMS</h3>';
+    let gradients = '<p>RMS measures the typical size of the gradient passed to the previous layer.</p>';
     const peak = Math.max(0,...item.layers.map(l => l.gradient_rms));
-    for (const l of [...item.layers].reverse()) content += bar(l.index + " " + l.name, l.gradient_rms/peak, number(l.gradient_rms));
+    for (const l of [...item.layers].reverse()) gradients += bar(l.index + " " + l.name, l.gradient_rms/peak, number(l.gradient_rms));
+    content += '<section>' + disclosure("gradients", "Backward pass · input gradient RMS", gradients);
     const w = item.weight;
     if (w) {
         content += '</section><section><h3>' + escapeText(item.optimizer) + ' · layer ' + number(w.layer) +
@@ -248,14 +282,16 @@ function inspector() {
             ' · largest magnitude in ' + (w.target_column != null ? "target column " + number(w.target_column) : "this matrix") +
             '</p><div class="cards">' + card("Before", number(w.before)) + card("Change",number(w.after-w.before)) +
             card("After",number(w.after)) + '</div>';
+        let calculation = item.gradientTrace ? '<p>' + escapeText(item.gradientTrace) + '</p>' : "";
         if (w.moments) {
             const [m,v,eps] = w.moments.map(number);
-            content += '<p>Bias-corrected moments · mean gradient ' + m + ' · mean squared gradient ' + v +
+            calculation += '<p>Bias-corrected moments · mean gradient ' + m + ' · mean squared gradient ' + v +
                 '</p><code>' + number(w.before) + ' − ' + number(w.lr) + ' × (' + m + ') / (√' + v + ' + ' + eps + ') ≈ ' + number(w.after) + '</code>';
         } else if (w.lr != null) {
             const velocity = w.momentum ? " + " + number(w.momentum[0]) + " × (" + number(w.momentum[1]) + ")" : "";
-            content += '<code>' + number(w.before) + velocity + ' − ' + number(w.lr) + ' × (' + number(w.gradient) + ') ≈ ' + number(w.after) + '</code>';
+            calculation += '<code>' + number(w.before) + velocity + ' − ' + number(w.lr) + ' × (' + number(w.gradient) + ') ≈ ' + number(w.after) + '</code>';
         }
+        if (calculation) content += disclosure("math", "How this weight changed", calculation);
     }
     main.innerHTML = content + '</section>';
     main.querySelector("select").onchange = event => { inspectionStep = Number(event.target.value); draw(); };
@@ -273,7 +309,7 @@ function inspector() {
 }
 
 function diagnostics() {
-    main.innerHTML = data.findings.map(f => {
+    const findings = data.findings.map(f => {
         const excess = f.code === "loss_spike" && f.threshold > 0 ? percent(f.observed_value / f.threshold - 1) + " above threshold" : "";
         return '<article><div class="line"><h3>' + escapeText(f.code.replaceAll("_"," ")) +
             '</h3><small>Latest step ' + number(f.step) + ' · occurrences ' + number(f.occurrences) +
@@ -281,6 +317,7 @@ function diagnostics() {
             card("Observed",number(f.observed_value),excess) + card("Threshold",number(f.threshold)) +
             '</div><b>Suggested investigation</b><p>' + escapeText(f.action) + '</p></article>';
     }).join("") || "No findings recorded.";
+    main.innerHTML = (data.timing ? '<p class="hint">' + escapeText(data.timing) + '</p>' : "") + findings;
 }
 
 function draw() {
@@ -307,6 +344,7 @@ function receive(frame) {
     const newRun = frame.run !== data?.run;
     const newPause = frame.paused && (!data?.paused || frame.step !== data.step || newRun);
     if (newRun) {
+        expanded.clear();
         layerIndex = 0;
         inspectionStep = 0;
         hovered = null;
@@ -345,6 +383,7 @@ document.addEventListener("click", event => {
     const action = button.dataset.action;
     hovered = null;
     if (action === "paused") { tab = "Inspector"; inspectionStep = data.step; }
+    if (action === "latest") { tab = "Inspector"; inspectionStep = data.inspections.at(-1)?.step; }
     if (tabs.includes(action)) tab = action;
     if (button.dataset.layer != null) { layerIndex = Number(button.dataset.layer); tab = "Network"; }
     if (action === "log") logarithmic = !logarithmic;

@@ -5,7 +5,8 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from vanillanets.losses import CategoricalCrossEntropy
+from vanillanets.layers import DenseLayer
+from vanillanets.losses import BinaryCrossEntropy, CategoricalCrossEntropy, MeanSquaredError
 from vanillanets.optimizers import Adam, SGD
 
 
@@ -52,6 +53,18 @@ class StepInspectionReport:
     optimizer: str
     weight: Optional[WeightUpdate]
     output_value: float
+    target_value: Optional[float] = None
+    squared_error: Optional[float] = None
+    gradient_terms: Optional[Tuple[float, float]] = None
+
+    def gradient_trace(self):
+        if not self.gradient_terms:
+            return ""
+        x, grad = self.gradient_terms
+        contribution = x * grad
+        amount = f"{contribution:+.5g}" if contribution else "0"
+        return (f"First example: input {x:.5g} x output gradient {grad:.5g} = {amount}. "
+                "DenseLayer.backward sums these contributions across the batch.")
 
 
 class StepInspection:
@@ -64,6 +77,22 @@ class StepInspection:
         self.output_value = float(np.asarray(ctx.logs["output"]).flat[0])
         self.layers = []
         self.prediction = None
+        self.gradient_terms = self.target_value = self.squared_error = None
+        output = ctx.logs["output"]
+        targets = np.asarray(ctx.batch[1])
+        if output.ndim == 2 and output.shape[1] == 1 and targets.ndim and np.size(targets[0]) == 1:
+            self.target_value = float(np.ravel(targets[0])[0])
+            if type(model.loss) is MeanSquaredError:
+                error = self.output_value - self.target_value
+                self.squared_error = error * error
+            elif (type(model.loss) is BinaryCrossEntropy and self.target_value in (0, 1)
+                  and 0 <= self.output_value <= 1):
+                label = int(self.target_value)
+                prob = self.output_value
+                ranked = ((0, 1 - prob), (1, prob))
+                loss = model.loss.explain(output[:1], targets[:1], 0)["loss"]
+                self.prediction = Prediction(label, int(prob > .5), ranked[label][1], loss,
+                                             ranked[::-1] if prob > .5 else ranked)
         for index, layer in enumerate(model.layers):
             source = layer
             if index == len(model.layers) - 1 and model.softmax_classifier_output is not None:
@@ -76,8 +105,6 @@ class StepInspection:
 
         target = None
         if isinstance(model.loss, CategoricalCrossEntropy):
-            output = ctx.logs["output"]
-            targets = np.asarray(ctx.batch[1])
             first = targets[0]
             if np.size(first) == 1 or np.count_nonzero(first) == 1:
                 target = int(np.ravel(first)[0]) if np.size(first) == 1 else int(np.argmax(first))
@@ -104,6 +131,12 @@ class StepInspection:
             coord = (flat, column) if column is not None else np.unravel_index(flat, grad.shape)
             coord = (int(coord[0]), int(coord[1]))
             self.weight = (layer, index + 1, coord, column, float(grad[coord]), float(layer.weights[coord]))
+            if type(layer) is DenseLayer:
+                # Reuse the exact upstream derivative supplied by Model.fit.
+                source = model.layers[index + 1] if index + 1 < len(model.layers) else model.loss
+                if index + 2 == len(model.layers) and model.softmax_classifier_output is not None:
+                    source = model.softmax_classifier_output
+                self.gradient_terms = (float(layer.inputs[0, coord[0]]), float(source.dinputs[0, coord[1]]))
             self.momentum = None
             if type(self.opt) is SGD and self.opt.momentum:
                 velocity = self.opt.monitoring_state(layer, "weights").get("weight_velocity")
@@ -125,4 +158,5 @@ class StepInspection:
             update = WeightUpdate(index, coord, column, gradient, before, float(layer.weights[coord]),
                                   lr, moments, self.momentum)
         return StepInspectionReport(self.step, self.loss, tuple(self.layers), self.prediction,
-                                    self.optimizer, update, self.output_value)
+                                    self.optimizer, update, self.output_value, self.target_value,
+                                    self.squared_error, self.gradient_terms)

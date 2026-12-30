@@ -325,8 +325,11 @@ class LiveMonitor(Callback):
         self._inspection = None
         if self._panel:
             self._panel.inspect(report, ctx, self.image_shape)
-            if not self._view and report.step not in self.inspect_steps:
-                return
+        if isinstance(self._renderer, Dashboard):
+            self._renderer.capture(report, ctx.batch, self.image_shape)
+            return
+        if self._panel and not self._view and report.step not in self.inspect_steps:
+            return
         if isinstance(self._renderer, RichTerminalRenderer) and self._renderer.controls_active:
             if self._view or report.step in self.inspect_steps:
                 self._presentation_event = MonitorEvent.from_context(ctx, "step")
@@ -464,7 +467,7 @@ class LiveMonitor(Callback):
         self._presentation_event = event
         now = time.perf_counter()
         interval = 1.0 / self.refresh_per_second
-        if self._panel:
+        if self._panel or isinstance(self._renderer, Dashboard):
             interval = max(interval, 0.25)
         if not force and now - self._last_render_at < interval:
             return

@@ -44,9 +44,10 @@ class EditorPanel:
 
     def inspect(self, report, ctx, image_shape):
         item = asdict(report)
+        item["gradientTrace"] = report.gradient_trace()
         if image_shape and ctx.batch[0][0].size == math.prod(image_shape):
             item["image"] = ctx.batch[0][0].reshape(image_shape).tolist()
-        if report.prediction and ctx.logs["output"].shape[1] <= 100:
+        if report.prediction and 1 < ctx.logs["output"].shape[1] <= 100:
             item["probabilities"] = ctx.logs["output"][0].tolist()
         self.inspections.append(item)
 
@@ -56,6 +57,8 @@ class EditorPanel:
         self.last = time.monotonic()
         snapshot = self.pipeline.latest_snapshot
         frame = {
+            "focused": bool(p and p.focused),
+            "activationNote": p.activation_note if p else "",
             "run": snapshot.run_id if snapshot else "",
             "title": summary.title if summary else "Training",
             "paused": resume_key is not None,
@@ -85,7 +88,18 @@ class EditorPanel:
             except (TypeError, ValueError):
                 payload = json.dumps(json_safe(frame), allow_nan=False)
             temp.write_text(payload, encoding="utf8")
-            temp.replace(self.path / "frame")
+            # A Windows reader can briefly lock the destination. Ordinary live
+            # frames are superseded, but the last and paused frames must stick.
+            delays = iter((0.005, 0.015, 0.03, 0.06) if summary or resume_key else ())
+            while True:
+                try:
+                    temp.replace(self.path / "frame")
+                    break
+                except PermissionError:
+                    delay = next(delays, None)
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
         except OSError:
             # The editor can be closed independently of training.
             return

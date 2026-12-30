@@ -1,7 +1,6 @@
 """Watch a neural network learn from the public handwritten digits dataset."""
 
-import argparse
-import math
+from examples._options import example_monitor, training_options
 
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
@@ -12,7 +11,6 @@ from vanillanets import (
     Adam,
     CategoricalCrossEntropy,
     DenseLayer,
-    LiveMonitor,
     Model,
     ReLU,
     Softmax,
@@ -20,20 +18,7 @@ from vanillanets import (
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--epochs", type=int, default=12)
-    parser.add_argument("--delay", type=float, default=0, help="Optional seconds to wait after each update.")
-    parser.add_argument("--details", action="store_true",
-                        help="Print the first 12 batch readings and the test confusion matrix.")
-    parser.add_argument("--inspect-step", type=int, action="append", default=[], metavar="N",
-                        help="Inspect optimizer update N (one-based, repeatable).")
-    args = parser.parse_args()
-    if any(step < 1 for step in args.inspect_step):
-        parser.error("--inspect-step must be positive")
-    if args.epochs < 1:
-        parser.error("--epochs must be at least 1")
-    if not math.isfinite(args.delay) or args.delay < 0:
-        parser.error("--delay must be finite and nonnegative")
+    args = training_options(__doc__, epochs=12, default="interactive", details=True)
 
     X, y = load_digits(return_X_y=True)
     X = X / 16.0
@@ -63,12 +48,11 @@ def main():
         batch_size=16,
         shuffle=True,
         validation_data=(X_val, y_val),
-        monitor=LiveMonitor(
-            profile="interactive", source="none", env=False,
-            test_data=(X_test, y_test), image_shape=(8, 8),
-            inspect_steps=args.inspect_step, delay=args.delay,
-        ),
+        monitor=example_monitor(args, test_data=(X_test, y_test), image_shape=(8, 8)),
     )
+    if args.monitor == "off":
+        loss, metrics = model.evaluate(X_test, y_test)
+        print(f"Held-out test  Loss {loss:.5g}  Accuracy {metrics['accuracy']:.2%}")
 
     if args.details:
         print_classification_report(history, model.predict(X_test), y_test, num_classes=10)

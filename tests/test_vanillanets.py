@@ -1239,7 +1239,7 @@ class TestPR03DeprecationsAndMetadata:
         assert not (root / "requirements.txt").exists()
 
         pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'version = "1.4.0"' in pyproject_text
+        assert 'version = "1.5.0"' in pyproject_text
         assert 'requires-python = ">=3.9"' in pyproject_text
         assert '"numpy>=1.23"' in pyproject_text
         assert '"Development Status :: 4 - Beta"' in pyproject_text

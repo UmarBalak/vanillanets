@@ -836,6 +836,162 @@ def test_step_inspection_reports_clipped_gradient_and_preserves_training(monkeyp
         assert reading in report and reading in rich_stream.getvalue()
 
 
+@pytest.mark.parametrize("kind", ["binary", "categorical", "regression"])
+def test_inspector_contribution_uses_real_batch_derivative(kind, monkeypatch):
+    from vanillanets import CategoricalCrossEntropy, MeanSquaredError, Softmax, Linear
+    from vanillanets.monitoring.renderers import FallbackRenderer, InspectionAction
+
+    cases = {
+        "binary": (1, Sigmoid(), BinaryCrossEntropy()),
+        "categorical": (2, Softmax(), CategoricalCrossEntropy()),
+        "regression": (1, Linear(), MeanSquaredError()),
+    }
+    width, activation, loss = cases[kind]
+    model = Model(seed=7)
+    dense = DenseLayer(2, width, seed=2)
+    model.add(dense)
+    model.add(activation)
+    model.set(loss=loss, optimizer=Adam())
+    captured = []
+
+    def collect(self, report, **kwargs):
+        captured.append(report)
+        return InspectionAction.CONTINUE
+
+    monkeypatch.setattr(FallbackRenderer, "show_inspection", collect)
+    monitor = LiveMonitor(config=_monitor_config(), stream=io.StringIO(), inspect_steps=(1,))
+    X = np.array([[0., 0.], [2., 3.]])
+    y = np.array([0, 1])
+    if kind != "categorical":
+        y = y[:, None]
+    model.fit(X, y, shuffle=False, monitor=monitor, epochs=1, batch_size=2)
+    report, = captured
+    row, col = report.weight.coord
+    grad = (model.softmax_classifier_output or activation).dinputs[:, col]
+    assert report.gradient_terms == pytest.approx((X[0, row], grad[0]))
+    assert report.weight.gradient == pytest.approx(X[:, row] @ grad)
+    assert report.weight.gradient != 0
+    assert "= 0." in report.gradient_trace()
+    if kind == "regression":
+        assert report.squared_error == pytest.approx(report.output_value ** 2)
+    else:
+        assert report.prediction.target == 0
+        assert report.prediction.sample_loss == pytest.approx(-np.log(report.prediction.target_probability))
+
+
+def test_panel_retries_final_frame_when_reader_holds_lock(monkeypatch, tmp_path):
+    from pathlib import Path
+    from vanillanets.monitoring.editor import EditorPanel
+    from vanillanets.monitoring.presenters import RunSummary
+    from types import SimpleNamespace
+
+    panel = EditorPanel(tmp_path, _regression_model(Adam()), SimpleNamespace(
+        latest_snapshot=None, latest_layers=[], findings=[]))
+    replace = Path.replace
+    attempts = []
+
+    def busy_once(path, destination):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise PermissionError("temporary read lock")
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", busy_once)
+    panel.render(None, RunSummary("Completed", "1s", (), ()))
+    assert len(attempts) == 2
+    assert json.loads((tmp_path / "frame").read_text())["title"] == "Completed"
+
+
+def test_live_notebook_keeps_selected_tab():
+    from types import SimpleNamespace
+    from vanillanets.monitoring.dashboard import _LiveTabs
+
+    class Tabs:
+        def __init__(self, children):
+            self.children = children
+            self.titles = [""] * len(children)
+            self.selected_index = 0
+
+        def get_title(self, i):
+            return self.titles[i]
+
+        def set_title(self, i, title):
+            self.titles[i] = title
+
+    views = [(name, "initial") for name in ("Overview", "Network", "Inspector", "Diagnostics")]
+    class Box(tuple):
+        def add_class(self, name):
+            self.css_class = name
+
+    live = _LiveTabs((SimpleNamespace, Tabs, Box), "start", views)
+    live.tabs.selected_index = 2
+    guide, inspector = live.tabs.children[2]
+    views[2] = ("Inspector (2)", "Training step 80")
+    live.update("running", views)
+    assert live.tabs.selected_index == 2
+    assert live.tabs.get_title(2) == "Inspector (2)"
+    assert "Training step 80" in inspector.value
+    assert live.tabs.children[2][0] is guide
+    assert "How to read Inspector" in guide.value
+
+
+def test_notebook_finish_updates_single_widget_in_place(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from vanillanets.monitoring.dashboard import Dashboard
+    from vanillanets.monitoring.presenters import RunSummary
+
+    display = Mock()
+    monkeypatch.setitem(sys.modules, "IPython.display", SimpleNamespace(HTML=str, display=display))
+    tabs = Mock()
+    monkeypatch.setattr("vanillanets.monitoring.dashboard._widgets", lambda: True)
+    monkeypatch.setattr("vanillanets.monitoring.dashboard._LiveTabs", lambda *args: tabs)
+    dashboard = Dashboard(_regression_model(Adam()))
+    dashboard.render(Mock(total_steps=0, health=[], loss_history=[], layer_rows=[], activation_note="",
+                          observation_details=[], elapsed=None, eta=None, metric_rows=lambda: []))
+    dashboard.finish(RunSummary("Completed", "1s", (), ()))
+    display.assert_called_once_with(tabs.root)
+    display.return_value.update.assert_not_called()
+    tabs.update.assert_called_once()
+    assert "Completed" in tabs.update.call_args.args[0]
+
+
+def test_notebook_history_and_independent_displays(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    display = Mock()
+    monkeypatch.setattr("vanillanets.monitoring.dashboard._widgets", lambda: None)
+    monkeypatch.setitem(sys.modules, "IPython", SimpleNamespace(get_ipython=lambda: SimpleNamespace(kernel=True)))
+    monkeypatch.setitem(sys.modules, "IPython.display", SimpleNamespace(HTML=str, display=display))
+    monkeypatch.delenv("VANILLANETS_PANEL", raising=False)
+    X = np.ones((4, 2))
+    groups = set()
+    for _ in range(2):
+        monitor = LiveMonitor(config=_monitor_config(), inspect_steps=tuple(range(1, 27)), image_shape=(1, 2))
+        _regression_model(Adam()).fit(X, X[:, :1], callbacks=[monitor], epochs=13, batch_size=2, print_every=0)
+        markup = display.return_value.update.call_args.args[0]
+        assert "Inspector (24)" in markup
+        assert "Training step 2 " not in markup
+        assert markup.index("Training step 26 ") < markup.index("Training step 3 ")
+        assert "normalized preview" in markup and "Corrected moments" in markup
+        assert "Target 1" in markup and "<script" not in markup
+        groups.add(markup.split('name="')[1].split('"')[0])
+    assert len(groups) == display.call_count == 2
+    initial = display.call_args.args[0]
+    assert all(name in initial for name in ("Overview", "Network", "Inspector", "Diagnostics"))
+
+
+def test_notebook_axis_and_escaping():
+    from vanillanets.monitoring.dashboard import chart, table
+    assert "log scale" in chart("loss", [(1, 2), (2, .01)], [], 2)
+    assert "log scale" not in chart("loss", [(1, 2), (2, 0)], [], 2)
+    assert chart("loss", [(1, float("nan"))], [], 1) == ""
+    assert "&lt;script&gt;" in table(["<script>"], [])
+
+
 def test_dashboard_notebook_and_editor_agree(monkeypatch, tmp_path):
     import json
     import sys
@@ -843,6 +999,7 @@ def test_dashboard_notebook_and_editor_agree(monkeypatch, tmp_path):
     from unittest.mock import Mock
 
     display = Mock()
+    monkeypatch.setattr("vanillanets.monitoring.dashboard._widgets", lambda: None)
     monkeypatch.setitem(sys.modules, "IPython", SimpleNamespace(get_ipython=lambda: SimpleNamespace(kernel=True)))
     monkeypatch.setitem(sys.modules, "IPython.display", SimpleNamespace(HTML=str, display=display))
     monkeypatch.setenv("VANILLANETS_PANEL", str(tmp_path))
@@ -857,6 +1014,9 @@ def test_dashboard_notebook_and_editor_agree(monkeypatch, tmp_path):
     assert frame["title"] in markup and "Completed" in markup
     assert frame["inspections"][-1]["step"] == 2 and "Training step 2" in markup
     assert frame["network"][0]["count"] == 3
+    assert frame["focused"]
+    assert frame["inspections"][-1]["gradientTrace"] in markup
+    assert "How this weight changed" in markup and "How to read Network" in markup
     assert frame["layers"][0]["activation"]["histogram"]
     assert frame["best"]["loss"][1] == min(v["loss"] for _, _, v in frame["epochs"])
     for label, readings in frame["rows"]:
@@ -1308,7 +1468,7 @@ def test_rich_monitor_keeps_accuracy_and_latest_validation_visible():
         "loss": 0.0195781, "accuracy": 0.9375, "lr": 0.004,
     }, [])
     presentation = MonitorPresenter().present(
-        event, _monitor_config(), ((1, 2.3), (454, 0.0195781)), started_at=None,
+        event, _monitor_config("interactive"), ((1, 2.3), (454, 0.0195781)), started_at=None,
         run_step=454, total_steps=948,
         last_validation=(5, {"val_loss": 0.158, "val_accuracy": 0.965}),
         metric_history={"accuracy": ((1, 0.25), (454, 0.9375)), "val_loss": ((395, 0.158),),
@@ -1333,6 +1493,17 @@ def test_rich_monitor_keeps_accuracy_and_latest_validation_visible():
     renderer.finish(("VanillaNets  Completed",), presentation=presentation)
     final = output.getvalue()
     assert final.index("Loss trend (log)") < final.index("VanillaNets  Completed")
+
+    from dataclasses import replace
+    focused = replace(presentation, focused=True, activation_note="ReLU sample at step 450")
+    output.seek(0)
+    output.truncate()
+    renderer._console.print(renderer.render_panel(focused))
+    preview = output.getvalue()
+    assert "ReLU sample at step 450" in preview and "96.50%" in preview
+    assert "100%│" not in preview
+    renderer.finish(("Completed",), presentation=focused)
+    assert "100%│" in output.getvalue()
 
 
 def test_line_plot_preserves_planned_axis_and_validation_observation_positions():

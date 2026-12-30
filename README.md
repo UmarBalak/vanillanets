@@ -1,4 +1,4 @@
-# VanillaNets v1.4.0
+# VanillaNets v1.5.0
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/downloads/)
 [![NumPy](https://img.shields.io/badge/dependency-numpy%201.23%2B-green)](https://numpy.org/)
@@ -78,6 +78,10 @@ history = model.fit(X, y, epochs=20, batch_size=32, monitor=True)
 ```
 
 `monitor=True` loads the configured monitor and handles progress printing.
+For a focused view, try `monitor="learning"`. Follow loss and configured
+metrics, then open **Inspector** in VS Code or a notebook to see how a
+single example contributes to a batch gradient. In an interactive Rich
+terminal press **?** for help or **W** for the weight calculation.
 For fast batches, `monitor="efficient"` samples layers and weight updates
 every 50 steps while keeping per-step metrics and numerical checks.
 Pass an instance to customize monitoring or access observations after training.
@@ -96,8 +100,16 @@ Use **F** for predictions, **B** for gradient flow, **W** for the weight update,
 **Esc** or **Space** resumes training. Use `inspect_steps=(2, 80)` to schedule
 pauses. In notebooks the same callback updates an inline display automatically.
 
-For a VS Code editor panel, install the VSIX from the
-[GitHub release](https://github.com/UmarBalak/vanillanets/releases/tag/v1.4.0) and run
+**Umar Balak, creator of VanillaNets**
+
+> I recommend VS Code for VanillaNets because the VanillaNets Monitor extension lets you follow training right beside your code. In the Inspector, you can check a prediction against its target, see the batch gradient for a selected weight, and compare that weight before and after the optimizer update.
+>
+> If you prefer Google Colab or Jupyter, you can train and monitor your model directly in a notebook cell with `monitor=True`.
+
+See [choosing a workspace](docs/monitoring.md#choosing-a-workspace).
+
+To open the VS Code panel, install
+[VanillaNets Monitor by Umar Balak](https://marketplace.visualstudio.com/items?itemName=UmarBalak.vanillanets-monitor) and run
 **VanillaNets: Open Training Monitor** from the command palette. In the new
 VanillaNets terminal, activate your Python environment and run
 `python -m examples.multiclass_classification`. The panel reads the latest
@@ -411,6 +423,14 @@ VanillaNets is built on the principle that **understanding requires transparency
 ---
 
 ## Project Status
+
+### v1.5.0 - Beta
+
+* Follow one weight from its first example contribution to the batch gradient and optimizer update.
+* Use `monitor="learning"` for a focused view or `monitor="interactive"` for the full charts.
+* Switch between live notebook tabs with `pip install "vanillanets[notebook]"`.
+* Pair with VanillaNets Monitor 0.4.0 in VS Code, or press `?` in a supported Rich terminal.
+* See the [monitoring guide](docs/monitoring.md) for example commands and compatibility notes.
 
 ### v1.4.0 - Beta
 

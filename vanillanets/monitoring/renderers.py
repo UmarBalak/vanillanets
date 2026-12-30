@@ -35,19 +35,28 @@ def _inspection_sections(report, *, details=True):
                           f"  |  P(target) {sample.target_probability:.2%}")
         yield "row", f"2  Loss      Sample cross-entropy {sample.sample_loss:.5g}  |  batch loss {report.loss:.5g}"
     else:
-        yield "heading", f"1  Predict   First example, first output {report.output_value:.6g}"
-        yield "row", f"2  Loss      Batch loss {report.loss:.6g}"
+        target = "" if report.target_value is None else f"  target {report.target_value:.6g}"
+        yield "heading", f"1  Predict   First example, first output {report.output_value:.6g}{target}"
+        error = "" if report.squared_error is None else f"Sample squared error {report.squared_error:.5g}  |  "
+        yield "row", f"2  Loss      {error}Batch loss {report.loss:.6g}"
     w = report.weight
     if w is None:
         yield "row", "No finite matrix-weight gradient available"
         return
     scope = f"target column {w.target_column}" if w.target_column is not None else "weight matrix"
     yield "row", f"3  Gradient  Layer {w.layer} weights[{w.coord[0]}, {w.coord[1]}]  batch gradient {w.gradient:+.7g}"
-    yield "row", f"             Largest absolute gradient in {scope}"
+    if details:
+        yield "row", f"             Largest absolute gradient in {scope}"
+        if report.gradient_terms:
+            yield "row", report.gradient_trace()
     yield "heading", f"4  Update    {report.optimizer}"
     if not details:
         yield "row", f"   Weight {w.before:.6g} to {w.after:.6g}  (change {w.delta:+.5g})"
         return
+    yield from _weight_arithmetic(w)
+
+
+def _weight_arithmetic(w):
     if w.moments:
         m, v, eps = w.moments
         yield "row", f"   Corrected moments  mean gradient {m:.6g}  mean squared gradient {v:.6g}"
@@ -114,7 +123,7 @@ class RichTerminalRenderer:
 
     def poll_view(self):
         key = self._keys.read()
-        return key if key in (" ", "n", "f", "b", "w", "g", "d") else ""
+        return key if key in (" ", "n", "f", "b", "w", "g", "d", "?") else ""
 
     def navigate(self, report, current, view):
         from rich.console import Group
@@ -129,8 +138,19 @@ class RichTerminalRenderer:
                 while True:
                     body = [Text(f"Training step {report.step}   /   Paused", style="bold cyan"),
                             Text("Space Resume   N Next   F Forward   B Backward   W Weights"),
-                            Text("G Graphs   D Diagnostics   S Skip pauses   Esc Dashboard"), Text("")]
-                    if view == "g" and current.loss_history:
+                            Text("G Graphs   D Diagnostics   ? Explain   S Skip pauses   Esc Dashboard"), Text("")]
+                    if view == "?":
+                        body.extend(Text(line) for line in (
+                            "F  Prediction uses the first example. Batch loss covers all examples.",
+                            "B  Input gradient RMS measures the typical signal passed back through a layer.",
+                            "W  A weight gradient measures how the loss responds to that weight.",
+                            "   The optimizer uses this gradient and any stored state to choose the change.",
+                            "G  Compare training with validation on separate examples.",
+                            "D  Check whether findings repeat before changing the model.",
+                        ))
+                        if current.activation_note:
+                            body.append(Text(current.activation_note))
+                    elif view == "g" and current.loss_history:
                         charts, _ = self._trend_charts(current, max(26, self._console.width),
                                                        max(3, (self._console.height - 13) // 2), stack=True)
                         body.append(charts)
@@ -143,6 +163,7 @@ class RichTerminalRenderer:
                         body.extend(Text(line) for line in current.observation_details)
                     elif view == "b":
                         body.append(Text("Backward   /   Input gradient RMS", style="bold"))
+                        body.append(Text("RMS measures the typical size of the gradient passed to the previous layer."))
                         peak = max((layer.gradient_rms or 0 for layer in report.layers), default=0)
                         for layer in reversed(report.layers):
                             value = layer.gradient_rms
@@ -150,6 +171,8 @@ class RichTerminalRenderer:
                                 ratio = value / peak if peak else 0
                                 bar = "#" * round(22 * ratio) if 0 <= ratio <= 1 else ""
                                 body.append(Text(f"{layer.index} {layer.name:<16} {value:10.4g}  {bar}"))
+                        if report.gradient_terms:
+                            body.append(Text(report.gradient_trace()))
                     elif view == "f":
                         body.append(Text(self.network, style="bold"))
                         for layer in report.layers:
@@ -225,7 +248,8 @@ class RichTerminalRenderer:
         if self.network and height >= 18:
             header.append(Text(self.network, overflow="ellipsis", no_wrap=True))
         if self.controls_active:
-            header.append(Text("Space Pause   N Next   F Forward   B Backward   W Weights   G Graphs   D Health",
+            header.append(Text("Space Inspect   W Weight calculation   ? Explain" if presentation.focused else
+                               "Space Pause  N Next  F Forward  B Backward  W Weights  G Graphs  D Health  ? Help",
                                style="cyan"))
         progress = []
         if presentation.show_epoch_progress:
@@ -268,7 +292,7 @@ class RichTerminalRenderer:
                 used_rows += 1
             chart_height = 7 if height >= 29 else 5 if height >= 19 else 3
             charts, chart_rows = self._trend_charts(presentation, width, chart_height,
-                                                   stack=height >= 32)
+                                                   stack=height >= 32, focused=presentation.focused)
             header.append(charts)
             used_rows += chart_rows
         elif presentation.loss_history and width >= 22 and height >= 8:
@@ -277,7 +301,10 @@ class RichTerminalRenderer:
             header.append(Text("Loss trend  " + spark, style="cyan"))
             used_rows += 1
 
-        if presentation.layer_rows and height - used_rows >= 6 and width >= 28:
+        if presentation.focused and presentation.activation_note and height - used_rows >= 3:
+            header.append(Text(presentation.activation_note, style="cyan"))
+            header.append(Text("ReLU returns zero for nonpositive inputs. One batch cannot show persistent inactivity."))
+        if not presentation.focused and presentation.layer_rows and height - used_rows >= 6 and width >= 28:
             rows = presentation.layer_rows
             limit = len(rows) if presentation.full_layer_table else min(6, height - used_rows - 3)
             if len(rows) > limit:
@@ -321,12 +348,14 @@ class RichTerminalRenderer:
                           for line in presentation.observation_details)
         return Group(*header)
 
-    def _trend_charts(self, presentation, width, height, *, stack=False):
+    def _trend_charts(self, presentation, width, height, *, stack=False, focused=False):
         from rich.console import Group
         from rich.table import Table
         from rich.text import Text
 
-        charts = [("loss", presentation.loss_history), *presentation.extra_trends]
+        charts = [("loss", presentation.loss_history)]
+        if not focused:
+            charts.extend(presentation.extra_trends)
         side_by_side = len(charts) == 2 and (width - 3) // 2 - 9 >= (48 if stack else 32)
         if len(charts) == 2 and not side_by_side and not stack:
             height = min(height, 3)
@@ -412,6 +441,8 @@ class RichTerminalRenderer:
                     self._console.print(_metric_table(lines.readings, self._console.width, title="Results"))
                 for note in lines.notes:
                     self._console.print(Text(note, style="dim"))
+                if presentation and presentation.focused and presentation.activation_note:
+                    self._console.print(Text(presentation.activation_note))
             if presentation is not None and presentation.loss_history and self._console.width >= 26:
                 charts, _ = self._trend_charts(presentation, self._console.width, 7, stack=True)
                 if isinstance(lines, RunSummary):
@@ -474,6 +505,8 @@ class FallbackRenderer:
     def finish(self, lines, *, presentation=None) -> None:
         output = lines.lines(compact=self.compact) if isinstance(lines, RunSummary) else lines
         self.stream.write("\n".join(output) + "\n")
+        if presentation and presentation.focused and presentation.activation_note and not self.compact:
+            self.stream.write(presentation.activation_note + "\n")
         self.stream.flush()
 
 

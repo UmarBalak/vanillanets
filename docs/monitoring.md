@@ -1,7 +1,44 @@
 # Monitoring in the IDE
 
 This guide covers the current source tree and VanillaNets Monitor for VS Code
-0.2.2. The Python package and the extension have separate version numbers.
+0.4.0. The Python package and the extension have separate version numbers.
+
+## Follow one update
+
+```python
+history = model.fit(X_train, y_train, epochs=12, batch_size=16,
+                    validation_data=(X_val, y_val), monitor="learning")
+```
+
+The focused view keeps loss and configured metrics visible. In VS Code,
+select **Inspect update**. In a notebook, open **Inspector** and expand
+**How this weight changed**. In an interactive Rich terminal press **W**
+to inspect the next update. The learning profile checks for a display
+refresh every five steps, up to four times per second. Detailed measurements
+default to steps 1, 50, 100 and so on, plus the final planned step. Requested
+inspections still run at their exact steps. Numerical checks run every step.
+
+For a dense weight connecting input i to output j, the first example's
+contribution is `inputs[0, i] * grad_output[0, j]`. The output gradient
+already includes the loss reduction. The dot product in
+[`DenseLayer.backward`](../vanillanets/layers.py) sums these contributions
+over the batch. A zero contribution from one example can coexist with a
+nonzero batch gradient. [Adam and SGD](../vanillanets/optimizers.py) use
+that batch gradient and their optimizer state to update the weight.
+
+The ReLU percentage counts zero output values across a sampled batch.
+Persistent inactivity requires observing the same units across batches.
+Use `monitor="interactive"` for full charts, or `monitor="debug"` for
+additional timing and optimizer statistics. `monitor=True` keeps your configured
+profile. `monitor=False` disables the monitor.
+
+## Choosing a workspace
+
+**Umar Balak, creator of VanillaNets**
+
+> I recommend VS Code for VanillaNets because the VanillaNets Monitor extension lets you follow training right beside your code. In the Inspector, you can check a prediction against its target, see the batch gradient for a selected weight, and compare that weight before and after the optimizer update.
+>
+> If you prefer Google Colab or Jupyter, you can train and monitor your model directly in a notebook cell with `monitor=True`.
 
 ## Run the digits example
 
@@ -12,6 +49,9 @@ scikit-learn. Training runs locally.
 ```powershell
 python -m pip install -e ".[monitor]" scikit-learn
 python -m examples.multiclass_classification
+python -m examples.multiclass_classification --monitor learning --delay 0.02
+python -m examples.binary_classification --monitor interactive --epochs 20
+python -m examples.regression --monitor efficient
 python -m examples.multiclass_classification --inspect-step 2 --inspect-step 80
 python -m examples.multiclass_classification --delay 0.02 --details
 ```
@@ -25,6 +65,7 @@ the final layer shapes starting with 9.
 
 | Option | Behavior |
 | --- | --- |
+| `--monitor MODE` | All three examples accept `off`, `auto`, `minimal`, `basic`, `balanced`, `learning`, `efficient`, `interactive`, `detailed` and `debug`. Named profiles ignore local configuration overrides. `auto` uses configured settings. `off` skips the dashboard and cannot be combined with delay or inspection. |
 | `--epochs N` | Positive epoch count, default 12. |
 | `--delay S` | Optional seconds of sleep after each update, default 0. At 0.02 the requested wait totals 18.96 seconds. Actual sleep depends on OS scheduling. |
 | `--inspect-step N` | Repeat for multiple one-based updates within the fit call. An unreached step produces no inspection. |
@@ -35,13 +76,14 @@ specific update, or add a small delay to follow the charts as they change.
 
 ## VS Code
 
-Download `vanillanets-monitor.vsix` from the
-[GitHub release](https://github.com/UmarBalak/vanillanets/releases/tag/v1.4.0).
-Install with **Extensions: Install from VSIX…**, or run the following
-command in the download directory.
+If you installed the original GitHub VSIX, uninstall
+`vanillanets.vanillanets-monitor` first. Both editions register the same command.
+
+Install [VanillaNets Monitor by Umar Balak](https://marketplace.visualstudio.com/items?itemName=UmarBalak.vanillanets-monitor)
+from the VS Code Marketplace or run the following command.
 
 ```powershell
-code --install-extension .\vanillanets-monitor.vsix --force
+code --install-extension UmarBalak.vanillanets-monitor
 ```
 
 After an update, run **Developer: Reload Window**. Open **VanillaNets: Open
@@ -73,6 +115,7 @@ captures the requested update independently of layer sampling.
 | Input | Action in a foreground Rich terminal |
 | --- | --- |
 | Space | Pause at an update boundary or resume. |
+| ? | Pause and explain the current measurements. Press Space to resume. |
 | N | Inspect the next optimizer update. |
 | F / B / W | View forward outputs and predictions, backward gradients or the selected weight update. |
 | G / D | Expand the graphs or inspect recent diagnostics. |
@@ -87,6 +130,31 @@ Line-based terminals use Enter to continue and S followed by Enter to skip.
 Redirected output prints requested inspections without waiting for input.
 An IPython kernel with the default stream uses one updating inline display.
 Notebook inspections update that display without blocking the kernel.
+
+### Notebook dashboard in 1.5.0
+
+Run `model.fit(..., monitor=True)` directly in a Jupyter or Colab cell. The
+dashboard refreshes up to four times per second. Switch between Overview,
+Network, Inspector and Diagnostics during training. The dashboard inherits
+the notebook's foreground, background and available theme accents.
+With ipywidgets and a widget-enabled frontend, the tab stays selected
+across refreshes. Install with `%pip install "vanillanets[notebook]"` if needed.
+Without ipywidgets, the HTML fallback can reset the tab on each refresh.
+The live widget updates in place through completion. Reopening a saved run
+requires a viewer that restores widget state. Some viewers strip styles or controls. Rerun the
+cell in a trusted kernel to regenerate it.
+
+Training curves use a 20-batch exponential moving average when enabled.
+Positive loss spanning a factor of 20 or more uses a labeled logarithmic
+axis. Validation points come from completed epochs. The results table uses
+the actual run summary, so values can differ from the smoothed endpoints.
+
+Use `monitor=LiveMonitor(inspect_steps=(2, 80))` to capture additional updates.
+The inspector retains the latest 24 captures, newest first. Step numbers
+refer to optimizer updates. Predictions describe the first example while
+the selected gradient comes from the whole batch. Setting `image_shape=(8, 8)`
+on the monitor embeds a normalized thumbnail of matching inputs. Clear the
+output before sharing a notebook containing sensitive samples.
 
 ## Integrate a model
 
@@ -283,7 +351,7 @@ benchmark with interleaved profiles and traced memory use
 
 Run `python -m pytest -q` from the project root. To package changes from
 the `vscode` directory with Node.js installed, run
-`npx @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license --out vanillanets-monitor.vsix`.
+`npx @vscode/vsce package --no-dependencies`.
 Install the resulting VSIX and reload the editor. Check the four tabs,
 layer selection, chart scale, pause banner, next-step navigation and final
 metrics with the digits example. A small delay makes manual checks easier.

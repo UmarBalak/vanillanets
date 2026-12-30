@@ -499,12 +499,11 @@ PROFILE_OVERRIDES["basic"] = {
 PROFILE_OVERRIDES["learning"] = {
     **PROFILE_OVERRIDES["detailed"],
     "refresh_per_second": 4,
-    "observations": {"optimizer_state": False},
+    "sampling": {"every": 5, "history_size": 200},
+    "observations": {"optimizer_state": False, "layer_every": 50, "update_every": 50},
 }
 PROFILE_OVERRIDES["interactive"] = {
     **PROFILE_OVERRIDES["learning"],
-    "sampling": {"every": 5, "history_size": 200},
-    "observations": {"optimizer_state": False, "layer_every": 50, "update_every": 50},
 }
 
 

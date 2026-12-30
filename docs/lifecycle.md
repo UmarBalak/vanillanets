@@ -115,9 +115,9 @@ final output.
 | Profile | Collection |
 | --- | --- |
 | `basic` | Loss, configured metrics, learning rate, timing, and numerical checks on each step. |
-| `learning` | Basic observations plus sampled input, target, prediction, activation, gradient, and update statistics. |
+| `learning` | Focused live loss chart, metrics and a sampled observation. Layer and update samples every 50 steps plus the first and final planned steps. |
 | `efficient` | Balanced display with 50-step layer and update sampling, optimizer state and up to four refreshes per second by default. |
-| `interactive` | Learning-style display with 50-step layer and update sampling, display eligibility every five steps and up to four refreshes per second. |
+| `interactive` | Full charts and layer measurements with the same sampling cadence as learning. |
 | `debug` | Learning observations with more frequent sampling, optimizer state on update samples, and per-stage timing. |
 
 `balanced` remains the default for existing configurations. The `minimal` and
