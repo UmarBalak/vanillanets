@@ -108,11 +108,31 @@ pauses. In notebooks the same callback updates an inline display automatically.
 
 See [choosing a workspace](docs/monitoring.md#choosing-a-workspace).
 
-To open the VS Code panel, install
-[VanillaNets Monitor by Umar Balak](https://marketplace.visualstudio.com/items?itemName=UmarBalak.vanillanets-monitor) and run
-**VanillaNets: Open Training Monitor** from the command palette. In the new
-VanillaNets terminal, activate your Python environment and run
-`python -m examples.multiclass_classification`. The panel reads the latest
+### Inspect handwritten digits in VS Code
+
+The digits demo lives in the repository's `examples/` directory. The PyPI
+package doesn't include it. You only need to clone the repository for the demo.
+
+1. Clone the repository and open its root folder in VS Code.
+
+   ```sh
+   git clone https://github.com/UmarBalak/vanillanets.git
+   cd vanillanets
+   code .
+   ```
+
+2. Install [VanillaNets Monitor by Umar Balak](https://marketplace.visualstudio.com/items?itemName=UmarBalak.vanillanets-monitor)
+   and run **VanillaNets: Open Training Monitor** from the Command Palette.
+3. In the new **VanillaNets** terminal, activate your Python environment.
+   From the repository root (the folder containing `pyproject.toml` and
+   `examples/`), install the demo dependencies and run the example.
+
+   ```sh
+   python -m pip install -e ".[monitor]" scikit-learn
+   python -m examples.multiclass_classification
+   ```
+
+The panel reads the latest
 frame from a temporary folder dedicated to that terminal. Use **Overview** for
 epoch or step charts, **Network** for layer distributions, **Inspector** for
 the latest 24 captured updates, and **Diagnostics** for findings. The editor
